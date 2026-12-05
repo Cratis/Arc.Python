@@ -40,8 +40,6 @@ See [Chronicle](chronicle.md#limits).
 
 These work as described, but are easy to get wrong:
 
-- **Decorator order.** Put `@command` and `@read_model` above `@roles`, `@authorize` and `@allow_anonymous`. Written above them, those decorators are not applied, and the command or query is open to anyone. On a query function, put `@query` above them.
-- **Constructor injection with postponed annotations.** In a module with `from __future__ import annotations`, a class registered as a service cannot have its constructor parameters resolved. Register a factory function instead; see [Services](dependency-injection.md#register-a-service).
 - **`Result` responses in proxies.** A handler that returns `Result[T, ValidationResult]` works over HTTP, but the generated command has no response type: `T` is not generated.
 - **Command policies see the raw body.** A policy runs before binding, so for a command it gets the request body as a `dict` with wire names, not the command. A policy that asks for a type nothing provides fails with `dependencyUnavailable`; for a namespace rule this includes every query in the namespace.
 - **Malformed query arguments** answer with two validation results: `malformedRequest`, and the argument is required.

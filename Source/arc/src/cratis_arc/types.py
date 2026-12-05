@@ -284,8 +284,10 @@ def object_schema(fields: list[FieldInfo]) -> dict[str, Any]:
 def resolved_signature(function: Any) -> tuple[inspect.Signature, dict[str, Any]]:
     """The signature of ``function`` with its annotations resolved."""
     signature = inspect.signature(function)
+    # For a class, the parameters are those of __init__, not the class's own (field) annotations.
+    target = function.__init__ if isinstance(function, type) else function  # type: ignore[misc]
     try:
-        hints = typing.get_type_hints(function, include_extras=True)
+        hints = typing.get_type_hints(target, include_extras=True)
     except Exception:  # noqa: BLE001
         hints = {}
     return signature, hints

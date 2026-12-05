@@ -37,7 +37,7 @@ arc.services.add_scoped(UnitOfWork)
 
 A class or factory is called with its own parameters resolved the same way, so `UnitOfWork` above receives the `Clock` and the operation's `ArcContext`. A parameter with a default is left out when nothing provides it.
 
-Constructor parameters are read from the annotations of `__init__`. In a module with `from __future__ import annotations`, Arc cannot read them yet; register a factory function instead, whose annotations it can read:
+Constructor parameters are read from the annotations of `__init__`, also in modules with `from __future__ import annotations`. A factory function works the same way:
 
 ```python
 def unit_of_work(clock: Clock, context: ArcContext) -> UnitOfWork:
