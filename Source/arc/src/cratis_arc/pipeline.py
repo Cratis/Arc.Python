@@ -25,7 +25,8 @@ from .responses import CommandContext, is_handled_type
 from .results import CommandResult, QueryResult, Result, Severity, SortDirection, ValidationResult
 from .services import UnresolvedDependencyError, invoke
 from .validation import from_pydantic_errors, normalize_results, validators_for
-from .wire import bind as bind_wire, encode
+from .wire import bind as bind_wire
+from .wire import encode
 
 if TYPE_CHECKING:
     from .application import Arc
