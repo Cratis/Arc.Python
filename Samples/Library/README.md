@@ -9,12 +9,12 @@ From the repository root (Python 3.11+ with `cratis-arc[server]`, `cratis-arc-ch
 
 ```sh
 Samples/Library/run.sh          # starts Chronicle, builds the web app, serves everything on http://127.0.0.1:8000
-Samples/Library/run.sh dev      # Chronicle, the backend with reload on :8000 and Vite on http://127.0.0.1:5173
+Samples/Library/run.sh dev      # Chronicle, the backend on :8000 and Vite with hot reload on http://127.0.0.1:5173
 Samples/Library/run.sh test     # slice layout, proxies, specifications and the web build
 Samples/Library/run.sh proxies  # regenerates the TypeScript proxies
 ```
 
-`run.sh` starts `cratis/chronicle:latest-development` with `docker compose -f Samples/Library/docker-compose.yml up -d`; stop it with `docker compose -f Samples/Library/docker-compose.yml down`. The development image bundles the MongoDB that Chronicle projects read models into, published on `127.0.0.1:27017` (`CHRONICLE_MONGODB_PORT` moves it). To use your own kernel, set `CHRONICLE_URL` (default `chronicle://localhost:35000`) and `CHRONICLE_MONGODB_URL` (default `mongodb://localhost:27017/?directConnection=true`); Docker is then not used.
+`run.sh` starts `cratis/chronicle:latest-development` with `docker compose -f Samples/Library/docker-compose.yml up -d --force-recreate`, so every start runs a new kernel process; the events and read models are kept in the container's volumes. A development kernel accepts the registration of the Python Chronicle client once per kernel process: a second one, such as a restart of the backend against the same kernel, is refused with `Access to the System event store requires administrator privileges`. For the same reason `dev` does not reload the backend on changes; restart `run.sh dev` instead. Stop Chronicle with `docker compose -f Samples/Library/docker-compose.yml down`, and add `-v` to clear its data. The development image bundles the MongoDB that Chronicle projects read models into, published on `127.0.0.1:27017` (`CHRONICLE_MONGODB_PORT` moves it). To use your own kernel, set `CHRONICLE_URL` (default `chronicle://localhost:35000`) and `CHRONICLE_MONGODB_URL` (default `mongodb://localhost:27017/?directConnection=true`); Docker is then not used.
 
 The user picker in the app signs in as one of three synthetic development users with a cookie:
 
@@ -49,7 +49,7 @@ main.py, cookie_identity.py, spa.py   host wiring, cookie-to-header identity, se
 
 ## Specifications
 
-Command specifications run against Chronicle's in-memory fakes (`cratis_arc_chronicle.testing.CommandScenario`) and need nothing running. The query specifications need MongoDB (`MONGODB_URL`, a replica set), and `features/for_library/when_running_on_a_kernel.py` needs a kernel (`CHRONICLE_CONNECTION_STRING` and `CHRONICLE_MONGODB_URL`); without them they are skipped.
+Command specifications run against Chronicle's in-memory fakes (`cratis_arc_chronicle.testing.CommandScenario`) and need nothing running. The query specifications need MongoDB (`MONGODB_URL`, a replica set), and `features/for_library/when_running_on_a_kernel.py` needs a development kernel (`CHRONICLE_CONNECTION_STRING` and `CHRONICLE_MONGODB_URL`) that holds no data yet, so run `docker compose -f Samples/Library/docker-compose.yml down -v` first; without them they are skipped. It runs in a tenant of its own, a namespace of the `library` event store.
 
 ```sh
 CHRONICLE_CONNECTION_STRING=chronicle://localhost:35000 \

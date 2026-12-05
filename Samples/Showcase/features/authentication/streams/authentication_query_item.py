@@ -43,7 +43,7 @@ class _Clock(Observable[AuthenticationQueryItem]):
     def current(self) -> AuthenticationQueryItem:
         return AuthenticationQueryItem(message=f"{self._kind} — {datetime.now(UTC):%H:%M:%S}")
 
-    async def subscribe(self) -> AsyncIterator[AuthenticationQueryItem]:  # type: ignore[override]
+    async def subscribe(self) -> AsyncIterator[AuthenticationQueryItem]:
         while True:
             yield self.current()
             await asyncio.sleep(REFRESH_SECONDS)

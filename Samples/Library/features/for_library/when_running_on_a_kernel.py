@@ -3,8 +3,11 @@
 
 """The whole Library on a Chronicle development kernel: commands append, Chronicle projects, queries read MongoDB.
 
-Runs when ``CHRONICLE_CONNECTION_STRING`` is set (``chronicle://localhost:35000``), against an event store of its own.
-``CHRONICLE_MONGODB_URL`` names the MongoDB the kernel projects into (the one in the development image by default).
+Runs when ``CHRONICLE_CONNECTION_STRING`` is set (``chronicle://localhost:35000``), on a development kernel without
+data (``docker compose down -v`` first): on a kernel that already holds data its registration can be refused.
+It works in a tenant of its own, a namespace of the ``library`` event store, whose read models Chronicle projects into
+the ``library+<tenant>`` database. ``CHRONICLE_MONGODB_URL`` names the MongoDB the kernel projects into (the one in the
+development image by default).
 """
 
 from __future__ import annotations
@@ -19,7 +22,6 @@ import pytest
 from cratis_arc.testing import Scenario, user
 from cratis_arc_chronicle import Chronicle
 from cratis_arc_mongodb import MongoDB
-from cratis_arc_mongodb.testing import drop_databases
 
 from features.authors.author_id import AuthorId
 from features.authors.listing.author import Author
@@ -28,7 +30,7 @@ from features.books.book_id import BookId
 from features.books.borrowing.borrow_book import BorrowBook
 from features.books.listing.book import Book
 from features.books.registration.add_book import AddBook
-from main import CHRONICLE_MONGODB_URL, create_app
+from main import CHRONICLE_MONGODB_URL, EVENT_STORE, create_app
 
 CONNECTION_STRING = os.environ.get("CHRONICLE_CONNECTION_STRING")
 
@@ -50,13 +52,13 @@ async def eventually(read: Callable[[], Awaitable[Any]], expected: Any, timeout:
 
 
 async def test_an_author_and_a_book_reach_the_live_lists_and_the_book_can_be_borrowed() -> None:
-    event_store = f"library-{uuid.uuid4().hex[:8]}"
-    chronicle = Chronicle(CONNECTION_STRING or "", event_store=event_store)
-    mongodb = MongoDB(url=CHRONICLE_MONGODB_URL, database=event_store)
+    tenant = f"spec-{uuid.uuid4().hex[:8]}"
+    chronicle = Chronicle(CONNECTION_STRING or "", event_store=EVENT_STORE)
+    mongodb = MongoDB(url=CHRONICLE_MONGODB_URL, database=EVENT_STORE)
     arc = create_app(chronicle=chronicle, mongodb=mongodb)
     await chronicle.start()
     try:
-        librarian = Scenario(arc, principal=user("ada", "Ada", roles=["Librarian"]))
+        librarian = Scenario(arc, principal=user("ada", "Ada", roles=["Librarian"]), tenant_id=tenant)
         author_id, book_id = AuthorId.new(), BookId.new()
 
         registered = await librarian.execute(RegisterAuthor(id=author_id, name="Octavia Butler"))
@@ -83,5 +85,6 @@ async def test_an_author_and_a_book_reach_the_live_lists_and_the_book_can_be_bor
         await eventually(shelf, [("Kindred", True)])
     finally:
         await chronicle.stop()
-        await drop_databases(mongodb)
+        connection = await mongodb.connections.connect(tenant)  # only this tenant's read models, never the default
+        await connection.client.drop_database(connection.database)
         await mongodb.close()

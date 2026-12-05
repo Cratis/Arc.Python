@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from cratis_arc import NOT_READY, Observable, ObservableSubject
 
@@ -41,8 +41,10 @@ class _Mapped(Observable[U]):
 
     def current(self) -> U:
         value = self._source.current()
-        return NOT_READY if value is NOT_READY else self._transform(value)
+        if value is NOT_READY:
+            return cast(U, NOT_READY)
+        return self._transform(value)
 
-    async def subscribe(self) -> AsyncIterator[U]:  # type: ignore[override]
+    async def subscribe(self) -> AsyncIterator[U]:
         async for value in self._source.subscribe():
             yield self._transform(value)

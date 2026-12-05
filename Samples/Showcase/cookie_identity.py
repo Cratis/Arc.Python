@@ -41,10 +41,10 @@ def _with_cookie_headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes
         if name.lower() == b"cookie":
             cookie.load(value.decode("latin-1"))
     added: list[tuple[bytes, bytes]] = []
-    for name in (PRINCIPAL, TENANT):
-        morsel = cookie.get(name)
-        if morsel is not None and morsel.value and name.encode() not in present:
-            added.append((name.encode(), morsel.value.encode("latin-1")))
+    for header in (PRINCIPAL, TENANT):
+        morsel = cookie.get(header)
+        if morsel is not None and morsel.value and header.encode() not in present:
+            added.append((header.encode(), morsel.value.encode("latin-1")))
     principal = next((value for name, value in [*headers, *added] if name.lower() == PRINCIPAL.encode()), None)
     if principal is not None:
         added.extend(_identity_headers(principal, present))
