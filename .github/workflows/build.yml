@@ -302,9 +302,10 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb -e Source/arc_chronicle
+          # SQLAlchemy is what the relational snippets use; Arc for Python has no relational integration.
+          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb -e Source/arc_chronicle sqlalchemy
 
       - name: Validate the snippets
         env:
           ARC_REPOSITORY: ${{ github.workspace }}/.arc
-        run: python Documentation/validate-client-snippets.py
+        run: python Documentation/validate-client-snippets.py --strict
