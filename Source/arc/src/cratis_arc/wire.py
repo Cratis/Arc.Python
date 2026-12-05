@@ -10,14 +10,16 @@ import datetime as dt
 import decimal
 import enum
 import json
+import re
+import types
 import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 
 from .concepts import is_concept
 from .naming import camel, snake
 
-__all__ = ["decode_keys", "dumps", "encode"]
+__all__ = ["bind", "decode_keys", "dumps", "encode", "parse_timespan"]
 
 
 def encode(value: Any) -> Any:
@@ -100,3 +102,70 @@ def decode_keys(payload: Any, field_names: list[str]) -> Any:
         if target is not None and target not in result:
             result[target] = value
     return result
+
+
+_TIMESPAN = re.compile(
+    r"^(?P<sign>-)?(?:(?P<days>\d+)\.)?(?P<h>\d{1,2}):(?P<m>\d{2}):(?P<s>\d{2})(?:\.(?P<f>\d{1,7}))?$"
+)
+
+
+def parse_timespan(value: str) -> dt.timedelta | None:
+    """Parse .NET ``TimeSpan`` text (``[-][d.]hh:mm:ss[.fffffff]``), as ``@cratis/fundamentals`` sends it."""
+    match = _TIMESPAN.match(value.strip())
+    if match is None:
+        return None
+    fraction = (match["f"] or "0").ljust(7, "0")
+    result = dt.timedelta(
+        days=int(match["days"] or 0),
+        hours=int(match["h"]),
+        minutes=int(match["m"]),
+        seconds=int(match["s"]),
+        microseconds=int(fraction) / 10,
+    )
+    return -result if match["sign"] else result
+
+
+def bind(annotation: Any, payload: Any) -> Any:
+    """Prepare a wire payload for validation against ``annotation``.
+
+    Object keys of models and dataclasses, at any depth, are matched to field names as :func:`decode_keys` does,
+    and ``TimeSpan`` text becomes a ``timedelta``. Everything else is left for Pydantic to validate.
+    """
+    if payload is None:
+        return None
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return bind(get_args(annotation)[0], payload)
+    if origin in (Union, types.UnionType):
+        candidates = [a for a in get_args(annotation) if a is not type(None)]
+        return bind(candidates[0], payload) if len(candidates) == 1 else payload
+    if annotation is dt.timedelta and isinstance(payload, str):
+        parsed = parse_timespan(payload)
+        return parsed if parsed is not None else payload
+    if origin in (list, tuple, set, frozenset) and isinstance(payload, list):
+        arguments = get_args(annotation)
+        element = arguments[0] if arguments else Any
+        return [bind(element, item) for item in payload]
+    if origin in (dict, Mapping) and isinstance(payload, dict):
+        arguments = get_args(annotation)
+        value_type = arguments[1] if len(arguments) > 1 else Any
+        return {key: bind(value_type, item) for key, item in payload.items()}
+    if isinstance(annotation, type) and isinstance(payload, dict):
+        hints = _field_hints(annotation)
+        if hints is not None:
+            decoded = decode_keys(payload, list(hints))
+            return {name: bind(hints[name], value) for name, value in decoded.items()}
+    return payload
+
+
+def _field_hints(cls: type) -> dict[str, Any] | None:
+    fields = getattr(cls, "model_fields", None)
+    if isinstance(fields, dict):
+        return {name: info.annotation for name, info in fields.items()}
+    if dataclasses.is_dataclass(cls) and not is_concept(cls):
+        try:
+            hints = get_type_hints(cls, include_extras=True)
+        except Exception:  # noqa: BLE001
+            hints = {}
+        return {f.name: hints.get(f.name, Any) for f in dataclasses.fields(cls)}
+    return None

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+from cratis_arc import Observable, ObservableSubject, query, read_model
 from pydantic import BaseModel
-
-from cratis_arc import ObservableSubject, Observable, query, read_model
 
 from .registration import REGISTERED
 
-SUBJECT: ObservableSubject[list["Author"]] = ObservableSubject()
+SUBJECT: ObservableSubject[list[Author]] = ObservableSubject()
 
 
 @read_model

@@ -3,7 +3,7 @@
 name = "arc-python-workspace"
 version = "0.0.0"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["cratis-arc[server]", "cratis-arc-mongodb", "cratis-arc-chronicle"]
 
 [dependency-groups]
 dev = [
@@ -18,6 +18,11 @@ dev = [
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+cratis-arc = { workspace = true }
+cratis-arc-mongodb = { workspace = true }
+cratis-arc-chronicle = { workspace = true }
 
 [tool.uv.workspace]
 members = ["Source/*"]
@@ -36,7 +41,7 @@ ignore = ["B008"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["Source/arc/tests"]
+testpaths = ["Source/arc/tests", "Source/arc_mongodb/tests", "Source/arc_chronicle/tests"]
 markers = [
     "mongodb: needs a MongoDB replica set (MONGODB_URL)",
     "chronicle: needs a Chronicle development kernel (CHRONICLE_CONNECTION_STRING)",

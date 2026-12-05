@@ -1,11 +1,13 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
 import base64
 import json
 import uuid
 
 import pytest
-from starlette.testclient import TestClient
-
 from cratis_arc import Arc, ArcOptions
+from starlette.testclient import TestClient
 
 from .fixtures.library.authors import listing, registration
 
@@ -13,7 +15,11 @@ from .fixtures.library.authors import listing, registration
 @pytest.fixture
 def client() -> TestClient:
     registration.REGISTERED.clear()
-    arc = Arc("Library", packages=["tests.fixtures.library"], options=ArcOptions(environment="Development", segments_to_skip=3))
+    arc = Arc(
+        "Library",
+        packages=["tests.fixtures.library"],
+        options=ArcOptions(environment="Development", segments_to_skip=3),
+    )
     return TestClient(arc.asgi())
 
 
@@ -24,7 +30,9 @@ def principal(roles: list[str]) -> dict[str, str]:
 
 def test_command_succeeds_with_response(client: TestClient) -> None:
     correlation = str(uuid.uuid4())
-    response = client.post("/api/authors/registration/register-author", json={"name": "Ada"}, headers={"X-Correlation-ID": correlation})
+    response = client.post(
+        "/api/authors/registration/register-author", json={"name": "Ada"}, headers={"X-Correlation-ID": correlation}
+    )
     body = response.json()
     assert response.status_code == 200, body
     assert body["isSuccess"] and body["correlationId"] == correlation
@@ -45,7 +53,9 @@ def test_validate_route_does_not_handle(client: TestClient) -> None:
 
 
 def test_malformed_body_is_400(client: TestClient) -> None:
-    response = client.post("/api/authors/registration/register-author", content=b"{nope", headers={"content-type": "application/json"})
+    response = client.post(
+        "/api/authors/registration/register-author", content=b"{nope", headers={"content-type": "application/json"}
+    )
     assert response.status_code == 400
     assert response.json()["validationResults"][0]["reason"] == "malformedRequest"
 

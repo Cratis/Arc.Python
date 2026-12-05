@@ -124,7 +124,7 @@ def _set_authorization(target: Any, options: AuthorizationOptions) -> Any:
     if isinstance(holder, QueryFunction):
         holder.options.authorization = holder.options.authorization.merged(options)
         return target
-    holder.__arc_authorization__ = _authorization_of(holder).merged(options)
+    holder.__arc_authorization__ = _authorization_of(holder).merged(options)  # type: ignore[union-attr]
     return target
 
 

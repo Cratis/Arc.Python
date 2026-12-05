@@ -61,7 +61,7 @@ def _attach_pydantic_schema(cls: type, primitive: Any) -> None:
 
         def from_input(value: Any) -> Any:
             if isinstance(value, cls):
-                return value.value
+                return value.value  # type: ignore[attr-defined]
             if isinstance(value, dict) and set(value) == {"value"}:
                 value = value["value"]
             return value
@@ -70,7 +70,8 @@ def _attach_pydantic_schema(cls: type, primitive: Any) -> None:
             from_input,
             core_schema.no_info_after_validator_function(to_concept, inner),
             serialization=core_schema.plain_serializer_function_ser_schema(
-                lambda v: v.value if isinstance(v, cls) else v, when_used="always"
+                lambda v: v.value if isinstance(v, cls) else v,  # type: ignore[attr-defined]
+                when_used="always",
             ),
         )
 
@@ -82,4 +83,8 @@ def _attach_pydantic_schema(cls: type, primitive: Any) -> None:
     cls.__get_pydantic_core_schema__ = classmethod(lambda c, s, h: __get_pydantic_core_schema__(s, h))  # type: ignore[attr-defined]
     cls.__get_pydantic_json_schema__ = classmethod(lambda c, s, h: __get_pydantic_json_schema__(s, h))  # type: ignore[attr-defined]
     if not hasattr(cls, "__str__") or cls.__str__ is object.__str__ or dataclasses.is_dataclass(cls):
-        cls.__str__ = lambda self: str(self.value)  # type: ignore[method-assign]
+
+        def __str__(self: Any) -> str:  # noqa: N807
+            return str(self.value)
+
+        cls.__str__ = __str__  # type: ignore[assignment,method-assign]

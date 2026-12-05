@@ -14,7 +14,7 @@ from starlette.requests import HTTPConnection
 
 from ..authentication import AuthenticationRequest, authenticate
 from ..context import ArcContext, QueryContext
-from ..results import Paging, Sorting, SortDirection
+from ..results import Paging, SortDirection, Sorting
 from ..tenancy import TenantRequest, resolve_tenant
 
 if TYPE_CHECKING:

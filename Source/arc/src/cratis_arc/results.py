@@ -1,7 +1,7 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Result envelopes: ``CommandResult``, ``QueryResult`` and ``ValidationResult``, field for field as the Arc contract."""
+"""Result envelopes: ``CommandResult``, ``QueryResult`` and ``ValidationResult``, as the Arc contract."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ class ValidationResult:
 def _scalar_arguments(arguments: dict[str, Any] | None) -> dict[str, Any] | None:
     if not arguments:
         return None
-    result = {}
+    result: dict[str, Any] = {}
     for key, value in arguments.items():
         if not isinstance(key, str) or not key:
             continue
@@ -272,11 +272,7 @@ class QueryResult:
     @property
     def is_success(self) -> bool:
         return (
-            self.is_ready
-            and self.is_authorized
-            and self.is_valid
-            and not self.has_exceptions
-            and not self.is_retryable
+            self.is_ready and self.is_authorized and self.is_valid and not self.has_exceptions and not self.is_retryable
         )
 
     @property

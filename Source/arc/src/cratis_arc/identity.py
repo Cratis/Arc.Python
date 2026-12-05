@@ -74,9 +74,7 @@ class _ProviderRegistration:
 _PROVIDERS: list[_ProviderRegistration] = []
 
 
-def identity_details_provider(
-    function: Callable[..., Any] | None = None, /, *, details: Any = None
-) -> Any:
+def identity_details_provider(function: Callable[..., Any] | None = None, /, *, details: Any = None) -> Any:
     """Declare the function that supplies identity details; at most one per application.
 
     The function receives an :class:`IdentityContext` (and any services it asks for) and returns the details, or
@@ -161,9 +159,7 @@ class IdentityResult:
         }
 
 
-async def resolve_identity(
-    provider: _ProviderRegistration | None, context: ArcContext
-) -> IdentityResult:
+async def resolve_identity(provider: _ProviderRegistration | None, context: ArcContext) -> IdentityResult:
     """Resolve ``/.cratis/me`` for the caller of ``context``."""
     principal = context.principal
     if not principal.is_authenticated:

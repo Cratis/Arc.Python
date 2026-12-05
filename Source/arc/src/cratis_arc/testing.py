@@ -72,9 +72,7 @@ class Scenario:
         from .wire import encode
 
         descriptor = self.arc.command_for(type(command))
-        return await self.arc.command_pipeline.execute(
-            descriptor, encode(command), self.context(), validate_only=True
-        )
+        return await self.arc.command_pipeline.execute(descriptor, encode(command), self.context(), validate_only=True)
 
     async def perform(
         self,

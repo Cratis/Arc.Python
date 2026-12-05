@@ -68,12 +68,16 @@ class ArcHost:
     # -- helpers ------------------------------------------------------------------------------------------------
 
     def correlation_headers(self, context: ArcContext | None, connection: HTTPConnection) -> dict[str, str]:
-        correlation = context.correlation_id if context else correlation_of(
-            self.arc, {k.lower(): v for k, v in connection.headers.items()}
+        correlation = (
+            context.correlation_id
+            if context
+            else correlation_of(self.arc, {k.lower(): v for k, v in connection.headers.items()})
         )
         return {self.arc.options.correlation_header: str(correlation)}
 
-    def json(self, context: ArcContext | None, connection: HTTPConnection, status: int, body: Any, **headers: str) -> Response:
+    def json(
+        self, context: ArcContext | None, connection: HTTPConnection, status: int, body: Any, **headers: str
+    ) -> Response:
         merged = self.correlation_headers(context, connection)
         merged.update(headers)
         return ArcResponse(body, status_code=status, headers=merged)
@@ -232,14 +236,14 @@ class ArcHost:
             sorting = body.get("sorting") or {}
             if not isinstance(arguments, dict) or not isinstance(paging, dict) or not isinstance(sorting, dict):
                 return {}, {}, "The request body could not be read"
-            reserved = {
+            reserved: dict[str, Any] = {
                 "page": paging.get("page"),
                 "pagesize": paging.get("pageSize"),
                 "sortby": sorting.get("field"),
                 "sortdirection": sorting.get("direction"),
             }
             reserved.update({k.lower(): v for k, v in request.query_params.items() if k.lower().startswith("wait")})
-            return arguments, {k: v for k, v in reserved.items() if v is not None}, None
+            return arguments, {k: str(v) for k, v in reserved.items() if v is not None}, None
         reserved, arguments = split_query_string(request.query_params)
         return arguments, reserved, None
 

@@ -58,7 +58,7 @@ _MESSAGES = {
 
 
 def _member(loc: tuple[Any, ...]) -> str:
-    parts = []
+    parts: list[str] = []
     for part in loc:
         if isinstance(part, int):
             if parts:

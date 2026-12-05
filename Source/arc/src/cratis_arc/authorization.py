@@ -81,9 +81,9 @@ async def authorize_operation(
     if options.allow_anonymous and not applicable:
         return ALLOWED
 
-    needs_authentication = (
-        settings.require_authentication_by_default and not options.allow_anonymous
-    ) or any(r.authenticated or r.roles or r.policies for r in requirements)
+    needs_authentication = (settings.require_authentication_by_default and not options.allow_anonymous) or any(
+        r.authenticated or r.roles or r.policies for r in requirements
+    )
     if needs_authentication and not principal.is_authenticated:
         return AuthorizationDecision(False, "The caller is not authenticated")
 

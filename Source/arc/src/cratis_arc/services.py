@@ -74,9 +74,7 @@ class Services:
     def add_singleton(self, service: Any, instance: Any = None, *, factory: Callable[..., Any] | None = None) -> None:
         if instance is None and factory is None:
             factory = service
-        self._registrations[service] = _Registration(
-            "singleton", factory, instance, has_instance=instance is not None
-        )
+        self._registrations[service] = _Registration("singleton", factory, instance, has_instance=instance is not None)
 
     def add_scoped(self, service: Any, factory: Callable[..., Any] | None = None) -> None:
         """A service created once per operation (command or query execution)."""

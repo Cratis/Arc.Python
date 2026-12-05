@@ -286,7 +286,7 @@ class CommandScenario:
         if event_stores is None:
             existing = chronicle.event_stores
             event_stores = existing if isinstance(existing, FakeEventStores) else FakeEventStores()
-        chronicle.event_stores = event_stores
+        chronicle.event_stores = event_stores  # type: ignore[assignment]
         self.chronicle = chronicle
         self.event_stores = event_stores
         self.scenario = Scenario(arc, principal=principal, tenant_id=tenant_id)

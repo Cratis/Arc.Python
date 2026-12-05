@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
-
 from cratis_arc import ValidationResult, command, concept, roles
+from pydantic import BaseModel, Field
 
 
 @concept

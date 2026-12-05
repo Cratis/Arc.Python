@@ -17,9 +17,7 @@ pip install "cratis-arc-chronicle @ git+https://github.com/Cratis/Arc.Python#sub
 [Cratis/Chronicle.Python#69](https://github.com/Cratis/Chronicle.Python/pull/69) until that pull request merges. The
 client depends on `cratis-chronicle-contracts`, which it installs from the Chronicle repository; the gRPC modules of
 that package are generated from Chronicle's `.proto` files (see `Source/Clients/Python/README.md` in
-[Cratis/Chronicle](https://github.com/Cratis/Chronicle)). If `import cratis_chronicle` fails with
-`cannot import name 'events_constraints_pb2'`, the contracts were installed without generated modules: generate them
-with `python generate.py --proto-root ../../Kernel/Protobuf` in a checkout and install that directory.
+[Cratis/Chronicle](https://github.com/Cratis/Chronicle)).
 
 ## Connect
 

@@ -156,14 +156,14 @@ def shape_of(annotation: Any) -> TypeShape:
             return TypeShape(kind)
 
     if origin is not None:
-        args = get_args(annotation)
-        if origin in (list, set, frozenset, tuple, Sequence, Iterable, typing.List, AsyncIterator) or (
+        type_args: tuple[Any, ...] = get_args(annotation)
+        if origin in (list, set, frozenset, tuple, Sequence, Iterable, list, AsyncIterator) or (
             isinstance(origin, type) and issubclass(origin, (list, set, frozenset, tuple))
         ):
-            element = shape_of(args[0]) if args else TypeShape("any")
+            element = shape_of(type_args[0]) if type_args else TypeShape("any")
             return TypeShape("list", element=element)
         if origin in (dict, Mapping) or (isinstance(origin, type) and issubclass(origin, dict)):
-            value = shape_of(args[1]) if len(args) > 1 else TypeShape("any")
+            value = shape_of(type_args[1]) if len(type_args) > 1 else TypeShape("any")
             return TypeShape("map", element=value)
         if origin is Literal:
             return TypeShape("string")

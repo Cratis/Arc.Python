@@ -25,7 +25,7 @@ from .responses import CommandContext, is_handled_type
 from .results import CommandResult, QueryResult, Result, Severity, SortDirection, ValidationResult
 from .services import UnresolvedDependencyError, invoke
 from .validation import from_pydantic_errors, normalize_results, validators_for
-from .wire import decode_keys, encode
+from .wire import bind as bind_wire, encode
 
 if TYPE_CHECKING:
     from .application import Arc
@@ -112,13 +112,13 @@ class CommandPipeline:
         """Bind a JSON payload to a command instance, or return the validation results that prevent it."""
         if not isinstance(payload, dict):
             return None, [ValidationResult.error("The request body must be a JSON object", reason="malformedRequest")]
-        data = decode_keys(payload, [f.name for f in descriptor.fields])
+        data = bind_wire(descriptor.type, payload)
         try:
             if hasattr(descriptor.type, "model_validate"):
                 return descriptor.type.model_validate(data), []  # type: ignore[attr-defined]
             return TypeAdapter(descriptor.type).validate_python(data), []
         except ValidationError as error:
-            return None, from_pydantic_errors(error.errors())
+            return None, from_pydantic_errors(error.errors())  # type: ignore[arg-type]
 
     async def execute(
         self, descriptor: CommandDescriptor, payload: Any, context: ArcContext, *, validate_only: bool = False
@@ -130,9 +130,7 @@ class CommandPipeline:
         except UnresolvedDependencyError as error:
             logger.warning("Command dependency unavailable: %s", error)
             result.validation_results.append(
-                ValidationResult.error(
-                    "A dependency of the command is not available", reason="dependencyUnavailable"
-                )
+                ValidationResult.error("A dependency of the command is not available", reason="dependencyUnavailable")
             )
             result.response = None
             return result
@@ -407,9 +405,9 @@ class QueryPipeline:
                 result.validation_results.extend(errors)
                 return execution
             returned = await invoke(descriptor.function, context, provided=bound)
-            observable = as_observable(returned) if descriptor.is_observable or isinstance(
-                returned, Observable
-            ) else None
+            observable = (
+                as_observable(returned) if descriptor.is_observable or isinstance(returned, Observable) else None
+            )
             if observable is not None:
                 execution.observable = observable
                 current = observable.current()
