@@ -173,7 +173,10 @@ def query_parameters(descriptor: QueryDescriptor) -> list[FieldInfo]:
     for p in descriptor.parameters:
         metadata: tuple[Any, ...] = ()
         if typing.get_origin(p.annotation) is typing.Annotated:
-            metadata = typing.get_args(p.annotation)[1:]
+            # Field(...) carries its constraints as metadata of its own.
+            metadata = tuple(
+                inner for item in typing.get_args(p.annotation)[1:] for inner in (item, *getattr(item, "metadata", ()))
+            )
         result.append(
             FieldInfo(
                 name=p.name,

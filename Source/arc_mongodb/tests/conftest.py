@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator
 
 import pytest
 from cratis_arc import Arc, ArcOptions
-
 from cratis_arc_mongodb import MongoDB
 from cratis_arc_mongodb.testing import drop_databases, is_available, mongodb_url, unique_database
 

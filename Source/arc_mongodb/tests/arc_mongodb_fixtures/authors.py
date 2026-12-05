@@ -11,9 +11,8 @@ import uuid
 from dataclasses import dataclass
 
 from cratis_arc import Observable, ValidationResult, command, concept, query, read_model
-from pydantic import BaseModel, Field
-
 from cratis_arc_mongodb import Collection
+from pydantic import BaseModel, Field
 
 
 @concept

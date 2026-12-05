@@ -59,7 +59,7 @@ ENTRY_POINT_GROUP = "cratis_arc.build_steps"
 # Modules of this package that register build steps when imported. Missing ones are skipped.
 BUILTIN_STEP_MODULES: tuple[str, ...] = (
     "cratis_arc.event_model",
-    "cratis_arc.availability",
+    "cratis_arc.availability.manifest",
 )
 
 

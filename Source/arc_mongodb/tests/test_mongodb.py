@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import os
 import uuid
 
 import httpx
@@ -15,9 +16,9 @@ from arc_mongodb_fixtures.authors import Address, Author, AuthorId, Genre, Regis
 from bson import Binary
 from cratis_arc import Arc, QueryContext
 from cratis_arc.results import Paging, SortDirection, Sorting
+from cratis_arc_mongodb import ChangeStreamsNotSupported, Collection, MongoDB
+from cratis_arc_mongodb.testing import drop_databases, is_available, unique_database
 from pymongo.errors import DuplicateKeyError
-
-from cratis_arc_mongodb import Collection, MongoDB
 
 TENANT = "acme"
 
@@ -135,3 +136,24 @@ async def test_observable_query_over_http(arc: Arc, mongodb: MongoDB) -> None:
         assert [a["firstName"] for a in body["data"]] == ["Bo"]
         assert body["paging"]["totalItems"] == 2
     assert mongodb._watchers == {}
+
+
+async def test_standalone_server_fails_clearly_or_polls() -> None:
+    url = os.environ.get("MONGODB_STANDALONE_URL")
+    if not url or not is_available(url):
+        pytest.skip("MONGODB_STANDALONE_URL (a server that is not a replica set) is not set")
+    failing = MongoDB(url=url, database=unique_database("arc_mongodb"))
+    with pytest.raises(ChangeStreamsNotSupported, match="replica set"):
+        await failing.collection(Author).observe()
+    await failing.close()
+
+    polling = MongoDB(url=url, database=unique_database("arc_mongodb"), poll_interval=0.1)
+    authors = polling.collection(Author)
+    observable = await authors.observe()
+    iterator = observable.subscribe()
+    assert await asyncio.wait_for(anext(iterator), 5) == []
+    await authors.insert(author("Ada"))
+    assert [a.first_name for a in await asyncio.wait_for(anext(iterator), 5)] == ["Ada"]
+    await iterator.aclose()
+    await drop_databases(polling)
+    await polling.close()

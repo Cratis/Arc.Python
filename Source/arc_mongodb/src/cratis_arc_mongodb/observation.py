@@ -20,14 +20,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from cratis_arc.observable import NOT_READY, ObservableSubject
 from cratis_arc.wire import encode
 from pymongo.errors import OperationFailure, PyMongoError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Generator
+    from collections.abc import AsyncGenerator, AsyncIterator, Generator
 
     from pymongo.asynchronous.database import AsyncDatabase
 
@@ -273,7 +273,7 @@ class ChangeStreamObservable(ObservableSubject[T]):
 
     async def subscribe(self) -> AsyncIterator[T]:  # type: ignore[override]
         await self.start()
-        inner = super().subscribe()
+        inner = cast("AsyncGenerator[T, None]", super().subscribe())
         try:
             async for value in inner:
                 yield value

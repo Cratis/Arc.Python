@@ -102,7 +102,11 @@ def render_proxies(
     location_skip = arc.options.segments_to_skip
     files: list[ProxyFile] = []
 
-    for command in arc.commands:
+    commands = [c for c in arc.commands if not _is_built_in(c.type)]
+    queries = [q for q in arc.queries if not (q.read_model is not None and _is_built_in(q.read_model.type))]
+    read_models = [r for r in arc.read_models if not _is_built_in(r.type)]
+
+    for command in commands:
         folder = layout.folder(command.namespace, command.type)
         files.append(
             ProxyFile(
@@ -113,12 +117,12 @@ def render_proxies(
         )
 
     shapes: list[TypeShape] = []
-    for command in arc.commands:
+    for command in commands:
         shapes.extend(f.shape for f in command.fields)
         if command.response is not None:
             shapes.append(command.response)
 
-    for query in arc.queries:
+    for query in queries:
         source_object = query.read_model.type if query.read_model is not None else query.function
         folder = layout.folder(query.namespace, source_object)
         files.append(
@@ -131,12 +135,12 @@ def render_proxies(
         shapes.append(query.result_shape)
         shapes.extend(p.shape for p in query.parameters)
 
-    shapes.extend(r_shape for r_shape in (shape_of(r.type) for r in arc.read_models) if r_shape.kind == "model")
+    shapes.extend(r_shape for r_shape in (shape_of(r.type) for r in read_models) if r_shape.kind == "model")
     provider = arc.identity_provider
     if provider is not None and provider.details_type is not None:
         shapes.append(shape_of(provider.details_type))
 
-    command_types = {command.type for command in arc.commands}
+    command_types = {command.type for command in commands}
     for cls in reachable_types(shapes):
         if cls in command_types:  # already generated as the command, which exports a class of the same name
             continue
@@ -148,6 +152,11 @@ def render_proxies(
 
     _ensure_no_collisions(files)
     return sorted(files, key=lambda f: f.path)
+
+
+def _is_built_in(target: type) -> bool:
+    """Whether an artifact ships with an integration whose client ``@cratis/arc`` already provides."""
+    return bool(getattr(target, "__arc_built_in__", False))
 
 
 def _ensure_no_collisions(files: list[ProxyFile]) -> None:

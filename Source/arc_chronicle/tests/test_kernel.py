@@ -9,7 +9,6 @@ import uuid
 
 import pytest
 from chronicle_library.books import AddBook, BookAdded, BookId, BookLoans, BorrowBook
-
 from cratis_arc import Arc
 from cratis_arc.testing import Scenario, user
 from cratis_arc_chronicle import Chronicle

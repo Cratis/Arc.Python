@@ -66,7 +66,7 @@ __all__ = [
 T = TypeVar("T")
 C = TypeVar("C", bound=type)
 
-SortSpec = str | Sequence[str] | Sequence[tuple[str, Any]] | Mapping[str, Any]
+SortSpec = str | Sequence[str | tuple[str, Any]] | Mapping[str, Any]
 """A sort: ``"name"``, ``"-name"`` (descending), ``[("name", 1), ("born", -1)]`` or ``{"name": "desc"}``."""
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -249,8 +249,8 @@ def _decode(annotation: Any, value: Any, policy: NamingPolicy) -> Any:
     if value is None:
         return None
     if origin in (dict, Mapping) and isinstance(value, Mapping):
-        arguments = get_args(annotation)
-        item = arguments[1] if len(arguments) == 2 else Any
+        pair = get_args(annotation)
+        item = pair[1] if len(pair) == 2 else Any
         return {k: _decode(item, v, policy) for k, v in value.items()}
     if isinstance(annotation, type):
         if is_concept(annotation):

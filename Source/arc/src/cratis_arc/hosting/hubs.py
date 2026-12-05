@@ -417,13 +417,27 @@ class Hubs:
         execution.result = execution.emission(self.health.subject.current())
         return execution
 
-    def performer_for(self, query_name: str) -> QueryPerformer | None:
+    def performer_for(self, query_name: str, route: Any = None) -> QueryPerformer | None:
+        """The query a subscription names: by fully qualified name (case-insensitive), else by its ``route``.
+
+        The route fallback serves clients that send a class name rather than the backend name, such as the
+        ``ObserveAvailableParts`` query of ``@cratis/arc``.
+        """
         if query_name.lower() == QUERY_HEALTH_NAME.lower():
             return self.perform_health
         try:
             return self.performer(self.arc.query(query_name))
         except KeyError:
+            pass
+        if not isinstance(route, str) or not route:
             return None
+        wanted = route.split("?", 1)[0].rstrip("/").lower()
+        if wanted == QUERY_HEALTH_ROUTE:
+            return self.perform_health
+        for descriptor in self.arc.queries:
+            if descriptor.route.rstrip("/").lower() == wanted:
+                return self.performer(descriptor)
+        return None
 
     # -- WebSocket hub --------------------------------------------------------------------------------------------
 
@@ -629,7 +643,7 @@ class Hubs:
         query_id, revision, request = subscription.query_id, subscription.revision, subscription.request
         registered = False
         try:
-            perform = self.performer_for(str(request["queryName"]))
+            perform = self.performer_for(str(request["queryName"]), request.get("route"))
             if perform is None:
                 await session.send(subscription, _error(subscription, f"Unknown query '{request['queryName']}'."))
                 return

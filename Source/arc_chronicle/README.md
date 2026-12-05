@@ -1,0 +1,127 @@
+# cratis-arc-chronicle
+
+Arc for Python on [Cratis Chronicle](https://github.com/Cratis/Chronicle): commands append the events they return to
+the event log, read the read models Chronicle builds, and tenants map to Chronicle namespaces. Built on the
+experimental [Chronicle for Python](https://github.com/Cratis/Chronicle.Python) client, `cratis-chronicle`.
+
+Neither package is on PyPI yet.
+
+## Install
+
+```shell
+pip install "cratis-arc @ git+https://github.com/Cratis/Arc.Python#subdirectory=Source/arc"
+pip install "cratis-arc-chronicle @ git+https://github.com/Cratis/Arc.Python#subdirectory=Source/arc_chronicle"
+```
+
+`cratis-arc-chronicle` depends on `cratis-chronicle` from GitHub, pinned to a commit of
+[Cratis/Chronicle.Python#69](https://github.com/Cratis/Chronicle.Python/pull/69) until that pull request merges. The
+client depends on `cratis-chronicle-contracts`, which it installs from the Chronicle repository; the gRPC modules of
+that package are generated from Chronicle's `.proto` files (see `Source/Clients/Python/README.md` in
+[Cratis/Chronicle](https://github.com/Cratis/Chronicle)). If `import cratis_chronicle` fails with
+`cannot import name 'events_constraints_pb2'`, the contracts were installed without generated modules: generate them
+with `python generate.py --proto-root ../../Kernel/Protobuf` in a checkout and install that directory.
+
+## Connect
+
+```python
+from cratis_arc import Arc
+from cratis_arc_chronicle import Chronicle
+
+arc = Arc("Library", packages=["library"])
+arc.use(Chronicle("chronicle://localhost:35000", event_store="library"))
+app = arc.asgi()
+```
+
+On startup the client connects, and the event types, reactors, reducers, projections and constraints declared in the
+application's packages are registered with the event store; reactors and reducers start observing. Each tenant gets
+the namespace of its id (the default tenant uses Chronicle's `Default` namespace), created and registered the first
+time the tenant uses it. Pass `namespace_for_tenant=` to map tenants differently. On shutdown the client closes.
+
+Run a development kernel with `docker run --rm -p 127.0.0.1:35000:35000 cratis/chronicle:latest-development`.
+
+## Commands append events
+
+```python
+@event_type
+@dataclass
+class BookBorrowed:
+    borrower: str
+
+
+@command
+class BorrowBook(BaseModel):
+    book_id: BookId = Field(json_schema_extra={"key": True})
+    borrower: str
+
+    def handle(self, loans: BookLoans | None) -> Result[BookBorrowed, ValidationResult]:
+        if loans is None or loans.on_loan:
+            return Result.failure(ValidationResult.error("The book cannot be borrowed", ["book_id"]))
+        return Result.success(BookBorrowed(borrower=self.borrower))
+```
+
+A handler returns an event, a tuple or a list of events. They are appended to the event log of the tenant's namespace
+with the request's correlation id, the caller as identity, and a `Command` causation naming the command. The event
+source id is, in order:
+
+1. the field marked `Field(json_schema_extra={"key": True})`, or named by `@command(event_source_id="field")`;
+2. a field named `id` typed as a concept;
+3. a concept or `UUID` the handler returns beside its events, which is also the command's response.
+
+Return `ForEventSource(other_id, *events, concurrency_scope=...)` to append for another event source. Consecutive
+events for one event source are appended atomically in one call; events for different sources are separate appends,
+so an earlier group stays appended when a later one is refused. Events are never part of the response, in the
+HTTP result or in generated proxies.
+
+| Chronicle says | Validation result |
+| --- | --- |
+| A constraint is violated | reason `constraintViolation`, `reasonDetail` the constraint name, the member when the kernel names the property |
+| The concurrency scope no longer holds | reason `concurrencyViolation`, the violation as `state` |
+| The append failed otherwise | reason `frameworkFailure` |
+| The kernel cannot be reached, or Chronicle is not started | reason `dependencyUnavailable` |
+
+## Read models and the event store
+
+A command handler, a validator, a `validate` method or `provide` can take a read model a reducer or projection builds
+(or one declared with Chronicle's `@read_model`): the instance for the command's event source id, read from the
+tenant's namespace. Declare it optional (`BookLoans | None`) and reject the command when it is `None`; a required read
+model that does not exist fails the command with `dependencyUnavailable`.
+
+Commands and queries can also take `cratis_chronicle.EventStore`, `cratis_chronicle.EventSequence` (the event log) or
+`cratis_chronicle.read_models.ReadModels`, scoped to the tenant's namespace:
+
+```python
+@query
+async def history_of(book_id: str, event_log: EventSequence) -> list[BookHistory]:
+    return [BookHistory(e.context.event_type.id) for e in await event_log.get_for_event_source_id(book_id)]
+```
+
+Observable queries over Chronicle read models are not available: the Chronicle for Python client has no way to watch
+a read model yet.
+
+## Event model
+
+The extension contributes its event types (with their ids), reactors (with the events they handle), and the reducers
+and projections of each read model (with the events they consume) to the Arc event model.
+
+## Testing
+
+`cratis_arc_chronicle.testing` runs commands through the real pipeline against in-memory event stores:
+
+```python
+from cratis_arc_chronicle.testing import CommandScenario, FakeEventStores
+
+stores = FakeEventStores()
+stores.unique("unique-isbn", BookAdded, "isbn")
+arc = Arc("Library", packages=["library"]).use(Chronicle(event_stores=stores))
+
+scenario = CommandScenario(arc)
+scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+await scenario.execute(BorrowBook(book_id=book_id, borrower="ada"))
+scenario.should_have_appended(BookBorrowed(borrower="ada"), event_source_id=book_id)
+```
+
+Appends record their correlation id, causation and identity; unique constraints and concurrency scopes are checked;
+`stores.fail_next_append("...")` simulates a kernel error. Reactors, reducers and projections do not run against the
+fakes; give the read models a command reads with `given_read_model`, and the events it depends on with `given`.
+
+Tests marked `chronicle` run against a kernel when `CHRONICLE_CONNECTION_STRING` is set.
