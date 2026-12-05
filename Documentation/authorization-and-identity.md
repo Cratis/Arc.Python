@@ -1,0 +1,176 @@
+---
+title: Authorization and identity
+description: Authenticate callers, authorize commands and queries with roles and policies, serve /.cratis/me identity details and development users in Arc for Python.
+---
+
+Arc for Python decides who the caller is once per request, with a chain of authentication handlers, then authorizes every command and query, and every observable query subscription, against that caller. The identity the frontend sees at `/.cratis/me` comes from the same authenticated principal.
+
+## Authentication
+
+Authentication handlers run in order; the first that recognizes the request decides:
+
+| Handler returns | Effect |
+| --- | --- |
+| `AuthenticationResult.authenticated(principal)` | The caller is `principal`; later handlers do not run |
+| `AuthenticationResult.failed(reason)` | The request answers `401` with `{"message": "Authentication failed."}`; the reason is not sent |
+| `AuthenticationResult.anonymous()` | Let the next handler try; with none left, the caller is anonymous |
+
+Write a handler for your scheme, for example API keys for a service:
+
+```python
+from cratis_arc import AuthenticationRequest, AuthenticationResult, Principal
+
+
+class ApiKeyHandler:
+    def __init__(self, keys: dict[str, Principal]) -> None:
+        self.keys = keys
+
+    async def authenticate(self, request: AuthenticationRequest) -> AuthenticationResult:
+        key = request.headers.get("x-api-key")
+        if key is None:
+            return AuthenticationResult.anonymous()
+        principal = self.keys.get(key)
+        if principal is None:
+            return AuthenticationResult.failed("Unknown API key")
+        return AuthenticationResult.authenticated(principal)
+
+
+arc.add_authentication_handler(
+    ApiKeyHandler({"…": Principal(id="importer", name="Importer", roles=("Admin",), is_authenticated=True)})
+)
+```
+
+`AuthenticationRequest` carries `headers` (lowercase names), `cookies`, `query`, `path` and `method`. Keep keys out of source control. A `Principal` has `id`, `name`, `roles`, `claims`, `is_authenticated` and `identity_provider`, with `is_in_role(role)`, `claim(type)` and `claims_of(type)`.
+
+### Forwarded identity headers
+
+`ForwardedIdentityHandler` reads the `x-ms-client-principal` headers that Azure Container Apps, Azure App Service and the Lens browser extension send: the base64 client principal document, and `x-ms-client-principal-id` and `-name`. Roles come from `userRoles` and the role claims.
+
+These headers are unsigned, so anyone can send them. Arc trusts them only when `ArcOptions.trust_forwarded_identity_headers` is true, which is the default in Development only. Turn it on in production only behind ingress that strips the headers from client requests. When it is on, Arc adds the handler after yours.
+
+## Authorization
+
+Declare who may run a command, or a read model's queries, on the decorator or with stacked decorators:
+
+```python
+from cratis_arc import allow_anonymous, authorize, command, read_model, roles
+
+
+@command(roles=["Admin"])
+class RemoveAuthor(BaseModel): ...
+
+
+@command
+@roles("Admin", "Librarian")
+class RetireBook(BaseModel): ...
+
+
+@read_model
+@allow_anonymous
+class Catalog(BaseModel): ...
+```
+
+| Declaration | The caller must |
+| --- | --- |
+| nothing | nothing, unless `ArcOptions.require_authentication_by_default` is true |
+| `roles=[...]` or `@roles(...)` | be authenticated and hold one of the roles |
+| `authorize=policy` or `@authorize(policy, ...)` | be authenticated, and every policy must allow |
+| `allow_anonymous=True` or `@allow_anonymous` | nothing, even when authentication is required by default |
+
+`@roles`, `@authorize` and `@allow_anonymous` apply whether they are written above or below `@command`, `@read_model` or `@query`. A query's roles are merged with its read model's, and one of the merged roles is enough.
+
+A denial answers `403` with `isAuthorized: false`; `authorizationFailureReason` says `The caller is not authenticated`, `The caller does not have a required role`, or the policy's reason.
+
+### Policies
+
+A policy is a function, sync or async, that asks for what it needs like a handler does, and returns:
+
+| Return | Means |
+| --- | --- |
+| `True` or `None` | Allowed |
+| `False` | Denied |
+| a string | Denied, with the string as the reason |
+
+```python
+from cratis_arc import ArcContext, authorize, command
+
+
+def same_tenant_admin(context: ArcContext) -> bool | str:
+    if context.principal.claim("tenant_id") != context.tenant_id:
+        return "You are not a member of this tenant"
+    return context.principal.is_in_role("Admin")
+
+
+@command
+@authorize(same_tenant_admin)
+class CloseTenant(BaseModel): ...
+```
+
+Policies run before the body is bound. For a command, a parameter annotated `dict` receives the request body as sent, with wire (camelCase) names.
+
+### Rules for a whole namespace
+
+Apply roles or policies to every command and query below a namespace, in one place:
+
+```python
+arc.authorize_namespace("Library.Admin", roles=["Admin"])
+arc.authorize_namespace("Library.Billing", policies=[same_tenant_admin])
+```
+
+A namespace rule requires an authenticated caller, and applies even to artifacts that allow anonymous callers.
+
+## Identity
+
+`GET /.cratis/me` tells the frontend who is signed in, for `useIdentity` in `@cratis/arc.react`. Declare one identity details provider to serve it:
+
+```python
+from pydantic import BaseModel
+
+from cratis_arc import IdentityContext, IdentityDetails, identity_details_provider
+
+
+class UserDetails(BaseModel):
+    display_name: str
+    tenant: str
+
+
+@identity_details_provider(details=UserDetails)
+def provide(context: IdentityContext) -> UserDetails | IdentityDetails:
+    if "Banned" in context.roles:
+        return IdentityDetails(is_user_authorized=False)
+    return UserDetails(display_name=context.name, tenant=context.tenant_id)
+```
+
+```json
+{"id": "u1", "name": "Ada", "isAuthenticated": true, "isAuthorized": true, "roles": [], "details": {"displayName": "Ada", "tenant": "Default"}}
+```
+
+- The provider receives an `IdentityContext` (`principal`, `tenant_id`, `id`, `name`, `roles`, and the operation `context`) and may ask for services. It may be `async`.
+- Return the details, or `IdentityDetails(details=..., is_user_authorized=False)` to answer `403`.
+- An anonymous caller gets `401`. Without a provider, `/.cratis/me` answers `404`.
+- Responses are `Cache-Control: no-store, private` and delete the `.cratis-identity` cookie: the identity is always derived from the authenticated principal, never from a cookie the client sends.
+- `details=` names the type for `/.cratis/identity-details/schema` and the generated proxy; without it, the return annotation is used when it is a single model. One provider per application.
+
+## Development users and tenants
+
+Tools such as Lens list users to impersonate and tenants to switch to from `/.cratis/users` and `/.cratis/tenants`:
+
+```python
+from cratis_arc import DevelopmentTenant, DevelopmentUser
+
+arc.development_users(
+    [
+        DevelopmentUser(id="u1", name="Ada", roles=["Admin"]),
+        DevelopmentUser(id="u2", name="Grace", roles=["Librarian"], claims=[("tenant_id", "acme")]),
+    ]
+)
+arc.development_tenants([DevelopmentTenant(id="acme", name="Acme")])
+```
+
+Each also takes a function returning the list, which may ask for services. Listing users is not authentication: Lens signs in as a user by sending the forwarded identity headers, so it works only where those are trusted. Both routes are discovery routes; see [Introspection and Lens](introspection.md).
+
+## Related
+
+- [Tenancy](tenancy.md): resolving a tenant is not authorizing membership.
+- [Availability](availability.md): which parts exist for an audience, decided before authorization.
+- [Configuration](configuration.md) for `require_authentication_by_default` and `trust_forwarded_identity_headers`.

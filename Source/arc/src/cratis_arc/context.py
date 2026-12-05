@@ -1,0 +1,110 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""The context a command or query runs in: correlation, tenant, caller and services."""
+
+from __future__ import annotations
+
+import contextvars
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from .results import Paging, Sorting
+
+if TYPE_CHECKING:
+    from .application import Arc
+
+__all__ = ["DEFAULT_TENANT", "ArcContext", "Claim", "Principal", "QueryContext", "current_context"]
+
+DEFAULT_TENANT = "Default"
+
+
+@dataclass(frozen=True)
+class Claim:
+    type: str
+    value: str
+
+
+@dataclass(frozen=True)
+class Principal:
+    """The caller. ``ANONYMOUS`` when no authentication handler recognized the request."""
+
+    id: str = ""
+    name: str = ""
+    roles: tuple[str, ...] = ()
+    claims: tuple[Claim, ...] = ()
+    is_authenticated: bool = False
+    identity_provider: str = ""
+    raw: Mapping[str, Any] = field(default_factory=dict)
+
+    def is_in_role(self, role: str) -> bool:
+        return role in self.roles
+
+    def claim(self, claim_type: str) -> str | None:
+        for claim in self.claims:
+            if claim.type == claim_type:
+                return claim.value
+        return None
+
+    def claims_of(self, claim_type: str) -> list[str]:
+        return [c.value for c in self.claims if c.type == claim_type]
+
+
+ANONYMOUS = Principal()
+
+
+@dataclass
+class QueryContext:
+    """What a query was asked for beyond its arguments: paging, sorting and the requested transfer mode."""
+
+    paging: Paging = field(default_factory=Paging)
+    sorting: Sorting = field(default_factory=Sorting)
+    arguments: dict[str, Any] = field(default_factory=dict)
+    total_items: int | None = None
+
+
+@dataclass
+class ArcContext:
+    """The context of one Arc operation.
+
+    Inject it into a command handler or a query by declaring a parameter annotated ``ArcContext``.
+    """
+
+    arc: Arc
+    correlation_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    tenant_id: str = DEFAULT_TENANT
+    principal: Principal = ANONYMOUS
+    headers: Mapping[str, str] = field(default_factory=dict)
+    query: QueryContext | None = None
+    items: dict[Any, Any] = field(default_factory=dict)
+    allowed_severity: int | None = None
+
+    @property
+    def is_default_tenant(self) -> bool:
+        return is_default_tenant(self.tenant_id)
+
+    def resolve(self, annotation: Any) -> Any:
+        """Resolve a service by its type annotation."""
+        return self.arc.services.resolve(annotation, self)
+
+
+def is_default_tenant(tenant: str | None) -> bool:
+    return tenant is None or tenant == "" or tenant.lower() == "default"
+
+
+_current: contextvars.ContextVar[ArcContext | None] = contextvars.ContextVar("cratis_arc_context", default=None)
+
+
+def current_context() -> ArcContext | None:
+    """The context of the operation running on this task, or ``None`` outside one."""
+    return _current.get()
+
+
+def set_current_context(context: ArcContext | None) -> contextvars.Token[ArcContext | None]:
+    return _current.set(context)
+
+
+def reset_current_context(token: contextvars.Token[ArcContext | None]) -> None:
+    _current.reset(token)

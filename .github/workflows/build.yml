@@ -1,0 +1,314 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Pull request checks. Nothing is published: the packages install from GitHub until they are on PyPI.
+#
+# - quality:      ruff, mypy, pytest and package builds on every supported Python
+# - mongodb:      the MongoDB package against a real replica set (change streams)
+# - chronicle:    the Chronicle package against a Chronicle development kernel
+# - contract:     generated TypeScript proxies are deterministic, compile under strict TypeScript against the
+#                 published @cratis/arc packages, and the real client works against an Arc for Python server
+# - explorer:     the event model explorer builds, and the committed build matches its sources
+# - samples:      every sample's tests and frontend build
+# - snippets:     the Python snippets of the shared Arc documentation, and the usage documentation's links and code
+name: Build
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches:
+      - "**"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  quality:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install the packages and development tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group dev build
+          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb -e Source/arc_chronicle
+
+      - name: Check formatting
+        run: ruff format --check .
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Type check
+        run: mypy Source/arc/src Source/arc_mongodb/src Source/arc_chronicle/src
+
+      # The MongoDB and Chronicle integration tests skip here; their own jobs run them against real servers.
+      - name: Test
+        run: pytest
+
+      - name: Build the packages
+        run: |
+          for package in arc arc_mongodb arc_chronicle; do
+            python -m build --outdir dist "Source/$package"
+          done
+
+      - name: The explorer ships inside the cratis-arc wheel
+        if: matrix.python-version == '3.14'
+        run: python -m zipfile -l dist/cratis_arc-*.whl | grep -q "cratis_arc/event_model/explorer/index.html"
+
+  mongodb:
+    name: MongoDB package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Change streams need a replica set, which a service container cannot initiate.
+      - name: Start a MongoDB replica set
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8 --replSet rs0 --bind_ip_all
+          for attempt in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' && break
+            sleep 1
+          done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})'
+          for attempt in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'rs.status().members[0].stateStr' | grep -q PRIMARY && exit 0
+            sleep 1
+          done
+          echo "::error::The MongoDB replica set did not elect a primary"
+          exit 1
+
+      - name: Start a standalone MongoDB (no change streams)
+        run: docker run -d --name mongo-standalone -p 27018:27017 mongo:8
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group dev
+          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb
+
+      - name: Test against MongoDB
+        env:
+          MONGODB_URL: mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
+          MONGODB_STANDALONE_URL: mongodb://localhost:27018/?directConnection=true
+        run: pytest Source/arc_mongodb/tests
+
+  chronicle:
+    name: Chronicle package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      chronicle:
+        # Pinned by digest, the same kernel Chronicle for Python is tested against.
+        image: cratis/chronicle:19.210.1-development@sha256:88da77a1efac8b27366742493c912c0393303fc9c1c5a88bc408cd4c2e19e89e
+        ports:
+          - 35000:35000
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group dev
+          python -m pip install -e "Source/arc[server]" -e Source/arc_chronicle
+
+      - name: Wait for the kernel
+        run: |
+          for attempt in $(seq 1 60); do
+            status=$(curl --insecure --silent --output /dev/null --write-out '%{http_code}' \
+              https://localhost:35000/connect/token \
+              -d grant_type=client_credentials -d client_id=chronicle-dev-client -d client_secret=chronicle-dev-secret || true)
+            if [ "$status" = "200" ]; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::The Chronicle kernel did not issue a token within two minutes"
+          exit 1
+
+      - name: Test against Chronicle
+        env:
+          CHRONICLE_CONNECTION_STRING: chronicle://localhost:35000
+        run: pytest Source/arc_chronicle/tests
+
+  contract:
+    name: Proxy contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ContractTests/TypeScript/package-lock.json
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "Source/arc[server]"
+
+      - name: Run the proxy contract
+        run: ContractTests/run.sh
+
+  explorer:
+    name: Event model explorer
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Source/event_model_viewer/package-lock.json
+
+      - name: Install, typecheck and build
+        working-directory: Source/event_model_viewer
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+
+      # The build is committed so that installing from GitHub needs no Node.js.
+      - name: The committed explorer matches its sources
+        run: |
+          if [ -n "$(git status --porcelain -- Source/arc/src/cratis_arc/event_model/explorer)" ]; then
+            git status --short -- Source/arc/src/cratis_arc/event_model/explorer
+            echo "::error::Rebuild the explorer (npm run build in Source/event_model_viewer) and commit the result"
+            exit 1
+          fi
+
+  samples:
+    name: Samples
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group dev
+          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb -e Source/arc_chronicle
+
+      - name: Test the samples
+        run: Samples/run-tests.sh
+
+  snippets:
+    name: Documentation snippets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout Arc (the snippet ids to match)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cratis/Arc
+          path: .arc
+          sparse-checkout: Documentation/client-snippets
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # SQLAlchemy is what the relational snippets use; Arc for Python has no relational integration.
+          python -m pip install -e "Source/arc[server]" -e Source/arc_mongodb -e Source/arc_chronicle "sqlalchemy[asyncio]"
+
+      - name: Validate the snippets
+        env:
+          ARC_REPOSITORY: ${{ github.workspace }}/.arc
+        run: python Documentation/validate-client-snippets.py --strict
+
+      - name: Verify the usage documentation
+        run: python Documentation/verify-snippets.py

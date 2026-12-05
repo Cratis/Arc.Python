@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cratis-arc"
+version = "0.1.0"
+description = "Cratis Arc for Python: commands, queries, validation, authorization, observable queries and TypeScript proxies on ASGI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Cratis", email = "post@cratis.io" }]
+keywords = ["cratis", "arc", "cqrs", "asgi", "starlette", "pydantic", "typescript", "react"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2.7,<3",
+    "starlette>=0.40",
+]
+
+[project.optional-dependencies]
+server = ["uvicorn[standard]>=0.30"]
+
+[project.scripts]
+cratis-arc = "cratis_arc.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Cratis/Arc.Python"
+Documentation = "https://github.com/Cratis/Arc.Python/tree/main/Documentation"
+Repository = "https://github.com/Cratis/Arc.Python.git"
+Issues = "https://github.com/Cratis/Arc.Python/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cratis_arc"]
+# The event model explorer, built by Source/event_model_viewer, ships inside the package even if it is ever
+# ignored by git.
+artifacts = ["src/cratis_arc/event_model/explorer/**"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/cratis_arc/event_model/explorer/**"]

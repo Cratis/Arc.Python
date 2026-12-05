@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cratis-arc-chronicle"
+version = "0.1.0"
+description = "Cratis Arc for Python on Cratis Chronicle: commands append the events they return, read models are injected"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Cratis", email = "post@cratis.io" }]
+keywords = ["cratis", "arc", "chronicle", "cqrs", "event-sourcing", "asgi"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "cratis-arc",
+    # Chronicle for Python is not on PyPI. This pins the head of Cratis/Chronicle.Python#69, which carries the API used
+    # here; move it to the main branch once that pull request merges.
+    "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@5ea4e7090eb686e0f18c7f911b35d7bd952e6970",
+]
+
+[project.urls]
+Homepage = "https://github.com/Cratis/Arc.Python"
+Documentation = "https://github.com/Cratis/Arc.Python/tree/main/Documentation"
+Repository = "https://github.com/Cratis/Arc.Python.git"
+Issues = "https://github.com/Cratis/Arc.Python/issues"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cratis_arc_chronicle"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["chronicle: needs a Chronicle development kernel (CHRONICLE_CONNECTION_STRING)"]
+
+[tool.uv.sources]
+cratis-arc = { workspace = true }

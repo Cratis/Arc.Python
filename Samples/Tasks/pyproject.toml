@@ -1,0 +1,24 @@
+# The Tasks sample: the smallest Arc for Python application. Not a package; run it from this folder.
+[project]
+name = "arc-python-sample-tasks"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = ["cratis-arc[server]"]
+
+[tool.cratis-arc]
+app = "main:arc"
+proxies = "."
+beside_source = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["features"]
+python_files = ["when_*.py"]
+addopts = "--import-mode=importlib"
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+src = ["."]
