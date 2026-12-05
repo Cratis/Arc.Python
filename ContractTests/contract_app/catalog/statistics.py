@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from pydantic import BaseModel
-
 from cratis_arc import Observable, ObservableSubject, query, read_model
+from pydantic import BaseModel
 
 STATISTICS: ObservableSubject[CatalogStatistics] = ObservableSubject()
 

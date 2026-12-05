@@ -4,7 +4,7 @@
     "private": true,
     "scripts": {
         "build": "tsc --noEmit",
-        "test:runtime": "node --import tsx --test contracts/runtime.contract.ts"
+        "test:runtime": "node --import tsx --test --test-force-exit contracts/runtime.contract.ts"
     },
     "dependencies": {
         "@cratis/arc": "24.8.1",

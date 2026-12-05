@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Globals } from '@cratis/arc';
+import { Globals, ObservableQueryTransferMode } from '@cratis/arc';
 import { IdentityProvider } from '@cratis/arc/identity';
 import { Paging, QueryHttpMethod, type QueryResult, QueryTransportMethod, resetSharedMultiplexer, SortDirection, Sorting } from '@cratis/arc/queries';
 import { DateOnly, Guid, TimeOnly, TimeSpan } from '@cratis/fundamentals';
@@ -26,6 +26,8 @@ Globals.queryHttpMethod = QueryHttpMethod.Get;
 Globals.queryDirectMode = false;
 Globals.queryTransportMethod = QueryTransportMethod.WebSocket;
 Globals.queryCacheRetentionMs = 0;
+// Snapshots on every emission, so each push carries the whole result.
+Globals.observableQueryTransferMode = ObservableQueryTransferMode.Full;
 
 function principal(roles: string[]): Record<string, string> {
     const value = { identityProvider: 'aad', userId: 'ada@example.com', userDetails: 'Ada', userRoles: roles, claims: [] };

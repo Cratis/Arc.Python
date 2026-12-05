@@ -8,12 +8,11 @@ import uuid
 from typing import Annotated, Any
 
 import pytest
-from pydantic import BaseModel, Field
-
 from cratis_arc.proxies.render import render_enum
 from cratis_arc.proxies.rules import rules_for
 from cratis_arc.proxies.typescript import map_shape, relative_import
 from cratis_arc.types import fields_of, shape_of
+from pydantic import BaseModel, Field
 
 from .shop.orders.placing import Line, OrderId, Priority
 

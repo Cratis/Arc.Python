@@ -11,9 +11,8 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
 
-from cratis_arc.proxies import generate_proxies  # noqa: E402
-
 from contract_app.app import arc  # noqa: E402
+from cratis_arc.proxies import generate_proxies  # noqa: E402
 
 output = here / "TypeScript" / "generated"
 result = generate_proxies(arc, output)

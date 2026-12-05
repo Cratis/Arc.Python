@@ -9,9 +9,8 @@ import enum
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
-
 from cratis_arc import command, concept, roles
+from pydantic import BaseModel, Field
 
 
 @concept

@@ -10,9 +10,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
-
 from cratis_arc import command, roles
+from pydantic import BaseModel, Field
 
 from .concepts import Availability, Category, ProductId, Sku
 from .listing import PRODUCTS, SUBJECT, Product
@@ -59,7 +58,9 @@ class RegisterProduct(BaseModel):
     nickname: str | None = None
 
     def handle(self) -> ProductId:
-        product = Product(id=ProductId(uuid4()), sku=Sku(self.sku), name=self.name, category=self.category, tags=self.labels)
+        product = Product(
+            id=ProductId(uuid4()), sku=Sku(self.sku), name=self.name, category=self.category, tags=self.labels
+        )
         PRODUCTS.append(product)
         SUBJECT.next(list(PRODUCTS))
         return product.id

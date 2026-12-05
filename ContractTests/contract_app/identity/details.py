@@ -5,9 +5,8 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
-
 from cratis_arc import IdentityContext, identity_details_provider
+from pydantic import BaseModel
 
 
 class UserDetails(BaseModel):

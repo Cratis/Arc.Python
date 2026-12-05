@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field
-
 from cratis_arc import Observable, ObservableSubject, query, read_model, roles
+from pydantic import BaseModel, Field
 
 from .concepts import Category, ProductId, Sku
 
