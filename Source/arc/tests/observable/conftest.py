@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator, Callable
 
 import httpx
 import pytest
-
 from cratis_arc import Arc, ArcOptions
 from cratis_arc.hosting import ArcHost
 
@@ -20,7 +19,13 @@ ROUTE = "/api/books/catalog/"
 
 
 def principal(user_id: str = "u1", roles: tuple[str, ...] = ()) -> dict[str, str]:
-    payload = {"identityProvider": "aad", "userId": user_id, "userDetails": user_id, "userRoles": list(roles), "claims": []}
+    payload = {
+        "identityProvider": "aad",
+        "userId": user_id,
+        "userDetails": user_id,
+        "userRoles": list(roles),
+        "claims": [],
+    }
     return {"x-ms-client-principal": base64.b64encode(json.dumps(payload).encode()).decode()}
 
 
@@ -36,7 +41,11 @@ def make_host() -> HostFactory:
     catalog.reset()
 
     def make(**options: object) -> ArcHost:
-        settings: dict[str, object] = {"environment": "Development", "segments_to_skip": 3, "observable_keep_alive_ms": 0}
+        settings: dict[str, object] = {
+            "environment": "Development",
+            "segments_to_skip": 3,
+            "observable_keep_alive_ms": 0,
+        }
         settings.update(options)
         arc = Arc("Library", packages=["tests.observable.fixtures"], options=ArcOptions(**settings))  # type: ignore[arg-type]
         return ArcHost(arc)

@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from pydantic import BaseModel
-
 from cratis_arc import NOT_READY, Observable, ObservableSubject, observe, query, read_model
+from pydantic import BaseModel
 
 
 class State:

@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 
 import httpx
-
 from cratis_arc.hosting import ArcHost
 
 from .conftest import ROUTE, book
@@ -57,7 +56,7 @@ async def test_direct_sse_streams_each_emission(host: ArcHost) -> None:
     first = await stream.next()
     assert stream.response_headers["content-type"].startswith("text/event-stream")
     assert first["data"] == [book("1", "Dune")] and first["isSuccess"] is True and "changeSet" not in first
-    assert stream.raw.startswith(b"data: {\"correlationId\"") and stream.raw.endswith(b"\n\n")
+    assert stream.raw.startswith(b'data: {"correlationId"') and stream.raw.endswith(b"\n\n")
     State.books.next([])
     assert (await stream.next())["data"] == []
     await stream.close()

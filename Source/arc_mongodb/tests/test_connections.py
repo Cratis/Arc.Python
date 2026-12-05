@@ -171,6 +171,7 @@ def endpoint() -> Iterator[tuple[str, list[dict[str, Any]]]]:
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}/connections", received
     server.shutdown()
+    server.server_close()
 
 
 async def test_http_resolver_follows_the_contract(endpoint: tuple[str, list[dict[str, Any]]]) -> None:

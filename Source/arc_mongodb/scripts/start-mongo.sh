@@ -13,7 +13,7 @@
 # Needs Python with pymongo (the package's dependency) to initiate the replica set.
 set -euo pipefail
 
-VERSION="${ARC_MONGO_VERSION:-8.0.4}"
+MONGO_VERSION="${ARC_MONGO_VERSION:-8.0.4}"
 PORT="${ARC_MONGO_PORT:-27017}"
 HOME_DIR="${ARC_MONGO_HOME:-$HOME/.cache/cratis-arc-mongodb}"
 PYTHON="${PYTHON:-python3}"
@@ -26,10 +26,8 @@ fi
 
 MONGOD="${MONGOD:-$(command -v mongod || true)}"
 if [[ -z "$MONGOD" ]]; then
-  # shellcheck disable=SC1091
-  . /etc/os-release
-  distro="ubuntu${VERSION_ID//./}"
-  archive="mongodb-linux-x86_64-${distro}-${VERSION}"
+  distro="ubuntu$(. /etc/os-release && echo "${VERSION_ID//./}")"
+  archive="mongodb-linux-x86_64-${distro}-${MONGO_VERSION}"
   if [[ ! -x "$HOME_DIR/$archive/bin/mongod" ]]; then
     echo "Downloading $archive" >&2
     curl -fLsS "https://fastdl.mongodb.org/linux/${archive}.tgz" -o "$HOME_DIR/mongodb.tgz"

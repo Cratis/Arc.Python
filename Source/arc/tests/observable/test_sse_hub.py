@@ -8,7 +8,6 @@ from typing import Any
 
 import httpx
 import pytest
-
 from cratis_arc.hosting import ArcHost
 
 from .conftest import PREFIX, book, principal
@@ -35,7 +34,11 @@ async def connection_of(stream: SseStream) -> str:
 
 
 def body(connection_id: str, query_id: str, name: str, revision: int | None = 1, **request: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {"connectionId": connection_id, "queryId": query_id, "request": {"queryName": PREFIX + name, **request}}
+    payload: dict[str, Any] = {
+        "connectionId": connection_id,
+        "queryId": query_id,
+        "request": {"queryName": PREFIX + name, **request},
+    }
     if revision is not None:
         payload["revision"] = revision
     return payload
@@ -57,7 +60,9 @@ async def test_stream_opens_with_connected_in_exact_sse_frames(make_host: Any) -
 async def test_subscribe_and_unsubscribe_over_post(client: httpx.AsyncClient, stream: SseStream) -> None:
     connection_id = await connection_of(stream)
     State.books.next([Book(id="1", title="Dune")])
-    response = await client.post(SUBSCRIBE, json=body(connection_id, "q1", "AllBooks", transferMode="delta"), headers=principal("u1"))
+    response = await client.post(
+        SUBSCRIBE, json=body(connection_id, "q1", "AllBooks", transferMode="delta"), headers=principal("u1")
+    )
     assert response.status_code == 200
     first = await stream.next()
     assert first["type"] == "QueryResult" and first["queryId"] == "q1" and first["revision"] == 1
@@ -128,7 +133,9 @@ async def test_closing_the_stream_ends_its_subscriptions(client: httpx.AsyncClie
     await stream.next()
     await stream.close()
     assert State.closed == ["tracked"]
-    assert (await client.post(SUBSCRIBE, json=body(connection_id, "q2", "AllBooks"), headers=principal("u1"))).status_code == 404
+    assert (
+        await client.post(SUBSCRIBE, json=body(connection_id, "q2", "AllBooks"), headers=principal("u1"))
+    ).status_code == 404
 
 
 async def test_shutdown_ends_the_stream(host: ArcHost, client: httpx.AsyncClient, stream: SseStream) -> None:

@@ -1,1 +1,223 @@
 # cratis-arc-mongodb
+
+MongoDB for [Cratis Arc for Python](https://github.com/Cratis/Arc.Python): tenant-aware read model collections,
+paging and sorting in the database, and observable queries over change streams. It uses PyMongo's native asyncio
+API (`pymongo.AsyncMongoClient`) and does not need Chronicle.
+
+## Install
+
+The packages are not on PyPI yet. Install them from GitHub:
+
+```bash
+pip install "cratis-arc @ git+https://github.com/Cratis/Arc.Python#subdirectory=Source/arc"
+pip install "cratis-arc-mongodb @ git+https://github.com/Cratis/Arc.Python#subdirectory=Source/arc_mongodb"
+```
+
+Observable queries need change streams, so MongoDB must be a replica set (or a sharded cluster). A single node
+started with `--replSet` is enough:
+
+```bash
+docker run -d -p 27017:27017 mongo:8 --replSet rs0
+docker exec <container> mongosh --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})'
+```
+
+Without Docker, `scripts/start-mongo.sh` downloads `mongod`, starts a one-node replica set and prints the URL:
+`eval "$(Source/arc_mongodb/scripts/start-mongo.sh)"`.
+
+## Configure
+
+```python
+from cratis_arc import Arc
+from cratis_arc_mongodb import MongoDB
+
+arc = Arc("Library", packages=["library"])
+arc.use(MongoDB(url="mongodb://localhost:27017/?replicaSet=rs0", database="library"))
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `url` | `MONGODB_URL` | The connection string. Keep credentials out of source control |
+| `database` | required | The database of the default tenant |
+| `naming_policy` | `"camel_case"` | `"camel_case"`, `"snake_case"`, `"as_declared"` or a `NamingPolicy` |
+| `direct_connection` | the connection string decides | Connect to the one server given instead of discovering the replica set |
+| `database_resolver` | `database` / `database+tenant` | `(tenant, mongodb) -> name` |
+| `server_resolver` | `url` | `(mongodb) -> connection string` |
+| `connection_resolution` | none | Where to connect and as whom, per tenant ([below](#place-tenants-on-their-own-servers)) |
+| `max_pool_size` | the driver's | Connections per server and identity |
+| `poll_interval` | none | Seconds between re-runs of observable queries when the server has no change streams |
+| `client_options` | none | More keyword arguments for `AsyncMongoClient` |
+
+The clients are closed when the application shuts down.
+
+## Use a collection
+
+Declare a `Collection[T]` parameter on a query, a command handler, `provide` or a validator. The tenant of the
+operation picks the database.
+
+```python
+from cratis_arc import command, query, read_model
+from cratis_arc_mongodb import Collection
+
+
+@read_model
+class Author(BaseModel):
+    id: AuthorId
+    first_name: str
+    born: date | None = None
+
+    @query
+    async def all_authors(authors: Collection[Author]) -> list[Author]:
+        return authors.query(sort="first_name")  # paged and sorted in MongoDB
+
+    @query
+    async def born_before(year: int, authors: Collection[Author]) -> list[Author]:
+        return await authors.find({"born": {"$lt": date(year, 1, 1)}}, sort="-born")
+
+
+@command
+class RegisterAuthor(BaseModel):
+    first_name: str
+
+    async def handle(self, authors: Collection[Author]) -> AuthorId:
+        author_id = AuthorId(uuid4())
+        await authors.insert(Author(id=author_id, first_name=self.first_name))
+        return author_id
+```
+
+| Method | |
+| --- | --- |
+| `find(filter, sort=, skip=, limit=)`, `find_one(filter)`, `find_by_id(id)`, `count(filter)` | Typed reads |
+| `insert(doc)`, `insert_many(docs)` | `DuplicateKeyError` when the id or a unique index is taken |
+| `upsert(doc)`, `replace(doc)` | Replace by id; `replace` returns whether the document was there |
+| `update(id, {"$set": {...}})`, `delete(id)`, `delete_many(filter)` | |
+| `query(filter, sort=)` | A result that pages and sorts in MongoDB from the client's `page`, `pageSize`, `sortBy`, `sortDirection` |
+| `observe(filter, sort=)`, `observe_one(filter)`, `observe_by_id(id)` | Observable results, see below |
+| `create_index("first_name", unique=True)` | Uses the `schema` purpose of connection resolution |
+| `get()` | The driver's `AsyncCollection` |
+
+Filters, sorts and updates are written with Python field names (wire names work too) and Python values:
+`id` becomes `_id`, `first_name` becomes `firstName`, a UUID, date, enum or concept is converted as it is stored.
+`$and`, `$or` and `$nor` are translated clause by clause; other `$` keys and names the type does not declare pass
+through as raw MongoDB. A sort is `"name"`, `"-name"`, `[("name", 1), ("born", -1)]` or `{"name": "desc"}`.
+
+`Database` resolves the tenant's database (`await database.get()` for the driver's), `MongoDB` the extension itself
+(`mongodb.collection(Author, tenant="acme")` for jobs and startup code), and `AsyncMongoClient` the client of the
+configured server, without tenant resolution.
+
+## Documents
+
+A document is a Pydantic model or a dataclass. The conventions match Arc on .NET, so both can share a database,
+including the read models Chronicle projects:
+
+| Python | Stored as |
+| --- | --- |
+| `str`, `int`, `float`, `bool` | the same |
+| `uuid.UUID` | binary subtype 4 (the standard UUID representation) |
+| `datetime` | a UTC date time, to the millisecond (a naive value is taken to be UTC) |
+| `date` | a UTC date time at noon of the day |
+| `time` | a UTC date time on 1970-01-01 |
+| `timedelta` | the .NET `TimeSpan` text, `[-][d.]hh:mm:ss[.fffffff]` |
+| `Decimal` | `Decimal128` |
+| an `Enum` | its value |
+| a concept (`@concept`) | the primitive it wraps |
+| a model or dataclass | an embedded document |
+| `list`, `tuple`, `set` | an array; a missing or `null` array reads as empty |
+
+The field `id` is stored as `_id`, and the collection is named from the type by the naming policy (`Author` lives in
+`author`). Say otherwise with `@document`:
+
+```python
+from cratis_arc_mongodb import document
+
+
+@document(collection="writers", id="author_id")
+class Writer(BaseModel):
+    author_id: str
+    name: str
+```
+
+Members a type does not declare are ignored when reading. Changing the naming policy does not rename what is stored.
+
+## Tenancy
+
+The tenant of the request (see the tenancy options of `cratis_arc`) is a database: the default tenant uses
+`database`, a tenant `acme` uses `database+acme`, which lines up with the database Chronicle projects into when the
+event store is named like the database. Replace the naming with `database_resolver`:
+
+```python
+MongoDB(url=url, database="library", database_resolver=lambda tenant, m: f"{tenant or 'shared'}_{m.database}")
+```
+
+Naming a database is not authorizing the caller to use it: resolve the tenant safely and check membership in a
+policy. Changing the naming of a database in use is a data migration.
+
+## Place tenants on their own servers
+
+`connection_resolution` tells Arc where to connect and as whom, per tenant, with the
+[connection resolution contract](https://github.com/Cratis/Arc/blob/main/Documentation/connection-resolution-contract.md)
+shared by every Arc. There are two slots, `connection` and `identity`; each takes a `TemplateResolver`, an
+`HttpResolver` or an async callable `(ConnectionRequest) -> ResolvedConnection | None`:
+
+```python
+from cratis_arc_mongodb import ConnectionResolution, HttpResolver, TemplateResolver
+
+MongoDB(
+    url="mongodb://cluster.example",
+    database="library",
+    connection_resolution=ConnectionResolution(
+        connection=TemplateResolver(database="tenant-{tenant}"),
+        identity=HttpResolver("https://platform.example/connections", headers={"x-api-key": key}),
+        cache_duration=300,
+    ),
+)
+```
+
+Answers are cached in memory by purpose and tenant, never by credential, until one minute before their `expiresAt`
+(else for `cache_duration` seconds). A connection that fails to authenticate drops its cached answer so the next
+attempt picks up rotated credentials. Clients are shared per server and identity, never across identities. A
+resolved `database` replaces the `database+tenant` naming entirely, including for the default tenant, which resolves
+as `Default`. A user name and password authenticate with SCRAM; an access token with `MONGODB-OIDC`, asking the
+resolver again when the driver needs a fresh token.
+
+## Observe a collection
+
+```python
+from cratis_arc import Observable
+
+
+@query
+async def observe_authors(authors: Collection[Author]) -> Observable[list[Author]]:
+    return await authors.observe(sort="first_name")
+```
+
+The query result is pushed to the client again each time the collection changes in the tenant's database, over SSE,
+WebSockets or either hub. `await authors.observe()` loads the first result right away, so an HTTP snapshot is served
+at once; `return authors.observe()` (not awaited) starts on the first subscription. Paging and sorting the client asks
+for apply to every result, in memory. A result equal to the last one is not sent again.
+
+One database-level change stream is shared by every observer of a database. It reopens from its resume token after
+a failure and tells the observers to run again, and it closes when the last observer leaves. Observation says that a
+collection changed; the query decides what to send.
+
+A server without change streams (not a replica set) fails observable queries with `ChangeStreamsNotSupported`. Set
+`poll_interval` to re-run them on an interval instead; a warning is logged when that happens.
+
+## Test
+
+`cratis_arc_mongodb.testing` has `mongodb_url()`, `is_available(url)`, `unique_database(prefix)` and
+`drop_databases(mongodb, tenants)`:
+
+```python
+@pytest.fixture
+async def mongodb():
+    url = mongodb_url()
+    if not url or not is_available(url):
+        pytest.skip("No MongoDB")
+    extension = MongoDB(url=url, database=unique_database("library"))
+    yield extension
+    await drop_databases(extension, tenants=["acme"])
+    await extension.close()
+```
+
+The package's own integration tests are marked `mongodb` and run against `MONGODB_URL`; they are skipped when it is
+unset or nothing answers.

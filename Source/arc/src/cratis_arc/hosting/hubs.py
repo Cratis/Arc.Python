@@ -414,7 +414,7 @@ class Hubs:
             execution.result.authorization_failure_reason = "Query health requires an authorized caller."
             return execution
         execution.observable = self.health.subject
-        execution.result = execution.emission(self.health.subject.current())
+        execution.result = execution.emission(self.health.snapshot())
         return execution
 
     def performer_for(self, query_name: str, route: Any = None) -> QueryPerformer | None:
@@ -565,16 +565,16 @@ class Hubs:
         if not ok or not isinstance(body, dict):
             return Response(status_code=400)
         connection_id, query_id, revision = body.get("connectionId"), body.get("queryId"), body.get("revision")
-        if not _non_empty(connection_id) or not _non_empty(query_id) or not is_valid_revision(revision):
+        if not isinstance(connection_id, str) or not isinstance(query_id, str):
+            return Response(status_code=400)
+        if not connection_id or not query_id or not is_valid_revision(revision):
             return Response(status_code=400)
         subscribing = path.endswith("/subscribe")
         if subscribing and not isinstance(body.get("request"), dict):
             return Response(status_code=400)
         session = self._sessions.get(connection_id)
-        if session is None or session.protocol != "SSE" or session.owner != (
-            context.principal.id,
-            context.principal.is_authenticated,
-        ):
+        caller = (context.principal.id, context.principal.is_authenticated)
+        if session is None or session.protocol != "SSE" or session.owner != caller:
             return Response(status_code=404)
         if not subscribing:
             session.subscriptions.try_unsubscribe(query_id, revision)

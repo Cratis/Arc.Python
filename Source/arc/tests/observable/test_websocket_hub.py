@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-
 from cratis_arc.hosting import ArcHost
 from cratis_arc.hosting.hubs import MAX_REVISION
 
@@ -30,7 +29,11 @@ async def hub(host: ArcHost) -> AsyncIterator[WebSocketSession]:
 
 
 def subscribe(query_id: str, name: str, revision: int | None = None, **request: Any) -> dict[str, Any]:
-    message: dict[str, Any] = {"type": "Subscribe", "queryId": query_id, "payload": {"queryName": PREFIX + name, **request}}
+    message: dict[str, Any] = {
+        "type": "Subscribe",
+        "queryId": query_id,
+        "payload": {"queryName": PREFIX + name, **request},
+    }
     if revision is not None:
         message["revision"] = revision
     return message

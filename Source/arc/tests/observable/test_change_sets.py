@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
 from cratis_arc.change_sets import ChangeSetShaper, TransferMode, compute_change_set, reproduces_order
 
 
@@ -16,8 +15,14 @@ def wire(items: Any, success: bool = True) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ("raw", "mode"),
-    [("full", TransferMode.FULL), ("FULL", TransferMode.FULL), ("Delta", TransferMode.DELTA), ("bogus", TransferMode.DEFAULT),
-     (None, TransferMode.DEFAULT), (3, TransferMode.DEFAULT)],
+    [
+        ("full", TransferMode.FULL),
+        ("FULL", TransferMode.FULL),
+        ("Delta", TransferMode.DELTA),
+        ("bogus", TransferMode.DEFAULT),
+        (None, TransferMode.DEFAULT),
+        (3, TransferMode.DEFAULT),
+    ],
 )
 def test_transfer_mode_is_case_insensitive_and_unknown_is_no_preference(raw: Any, mode: TransferMode) -> None:
     assert TransferMode.parse(raw) is mode
