@@ -1,0 +1,21 @@
+{
+    "name": "@cratis/arc-python-sample-tasks",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Type-checks the TypeScript proxies the Tasks sample generates. Tasks has no UI.",
+    "scripts": {
+        "build": "tsc --noEmit",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@cratis/arc": "24.8.1",
+        "@cratis/arc.react": "24.8.1",
+        "@cratis/fundamentals": "7.34.4",
+        "react": "19.3.1"
+    },
+    "devDependencies": {
+        "@types/react": "19.3.0",
+        "typescript": "7.0.2"
+    }
+}

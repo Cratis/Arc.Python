@@ -1,0 +1,19 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "jsx": "react-jsx",
+        "verbatimModuleSyntax": true,
+        "strict": true,
+        "noEmit": true,
+        "skipLibCheck": true,
+        "experimentalDecorators": true,
+        "useDefineForClassFields": false,
+        "forceConsistentCasingInFileNames": true,
+        "isolatedModules": true,
+        "types": ["node"]
+    },
+    "include": ["web/src", "features/**/*.ts", "features/**/*.tsx", "vite.config.ts"]
+}

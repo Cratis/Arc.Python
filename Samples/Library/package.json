@@ -1,0 +1,30 @@
+{
+    "name": "@cratis/arc-python-sample-library",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "description": "The web app of the Library sample: React on Cratis Components and the generated Arc proxies.",
+    "scripts": {
+        "dev": "vite",
+        "build": "tsc --noEmit && vite build",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@cratis/arc": "24.8.1",
+        "@cratis/arc.react": "24.8.1",
+        "@cratis/components": "4.83.0",
+        "@cratis/fundamentals": "7.34.4",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "reflect-metadata": "0.2.2",
+        "tsyringe": "4.10.0"
+    },
+    "devDependencies": {
+        "@types/node": "26.6.6",
+        "@types/react": "19.3.0",
+        "@types/react-dom": "19.3.0",
+        "@vitejs/plugin-react": "6.1.2",
+        "typescript": "7.0.2",
+        "vite": "8.3.5"
+    }
+}

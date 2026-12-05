@@ -1,0 +1,28 @@
+# The Library sample: event sourced on Chronicle, with a React web app. Not a package; run it from this folder.
+[project]
+name = "arc-python-sample-library"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = ["cratis-arc[server]", "cratis-arc-chronicle", "cratis-arc-mongodb"]
+
+[tool.cratis-arc]
+app = "main:arc"
+proxies = "."
+beside_source = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["features"]
+python_files = ["when_*.py"]
+addopts = "--import-mode=importlib"
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+markers = [
+    "chronicle: needs a Chronicle development kernel (CHRONICLE_CONNECTION_STRING)",
+    "mongodb: needs a MongoDB replica set (MONGODB_URL)",
+]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+src = ["."]

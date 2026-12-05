@@ -1,0 +1,8 @@
+/* Copyright (c) Cratis. All rights reserved. Licensed under the MIT license. See LICENSE file in the project root for full license information. */
+body { margin: 0; font-family: system-ui, sans-serif; color: #222; }
+header { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 8px 16px; background: #f0f0f0; border-bottom: 1px solid #ccc; font-size: 13px; }
+header label { display: flex; align-items: center; gap: 4px; }
+header .identity { margin-left: auto; color: #555; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; max-width: 1000px; margin: 16px auto 0; padding: 0 24px; }
+nav button[aria-current='true'] { font-weight: bold; }
+main { max-width: 1000px; margin: 0 auto; padding: 8px 24px 24px; }

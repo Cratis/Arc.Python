@@ -1,0 +1,24 @@
+/* Copyright (c) Cratis. All rights reserved. Licensed under the MIT license. See LICENSE file in the project root for full license information. */
+:root { font-family: ui-sans-serif, system-ui, sans-serif; color: #203c3a; background: #f2f1e9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1050px; margin: auto; padding: 3rem 1.5rem; }
+.toolbar { display: flex; justify-content: flex-end; padding: .6rem 1.5rem; background: #e4e2d6; font-size: .9rem; }
+header { padding: 0 0 2rem; border-bottom: 1px solid #b7c5b9; margin-bottom: 2rem; }
+h1 { font-family: Georgia, serif; font-size: clamp(3rem, 8vw, 5rem); margin: .3rem 0; font-weight: normal; }
+header p { font-size: 1.1rem; color: #576d69; }
+.eyebrow { font-size: .75rem; letter-spacing: .18em; color: #736747; }
+.catalog-page { height: 650px; min-height: 350px; }
+.shelf { padding: 1.4rem; }
+.shelf h3 { font-family: Georgia, serif; font-weight: normal; }
+.books { list-style: none; padding: 0; }
+.books li { display: flex; align-items: center; gap: .6rem; padding: .3rem 0; }
+.books .on-loan { font-size: .75rem; color: #736747; }
+.books button, .book-form button { font: inherit; cursor: pointer; border: 0; background: #235b4d; color: #fff; padding: .35rem .7rem; border-radius: 6px; }
+.book-form { margin-top: 1.2rem; }
+.book-form label { display: block; margin-bottom: .5rem; }
+.book-form .inline { display: flex; gap: .5rem; }
+.book-form input { padding: .7rem; border: 1px solid #a9b7ab; border-radius: 6px; flex: 1; font: inherit; }
+.book-form button { padding: .7rem 1rem; }
+.book-form p, .plus-only { min-height: 1.3rem; font-size: .85rem; color: #576d69; }
+@media (max-width: 700px) { main { padding-top: 2rem; } }
