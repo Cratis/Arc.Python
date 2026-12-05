@@ -125,6 +125,13 @@ def _set_authorization(target: Any, options: AuthorizationOptions) -> Any:
         holder.options.authorization = holder.options.authorization.merged(options)
         return target
     holder.__arc_authorization__ = _authorization_of(holder).merged(options)  # type: ignore[union-attr]
+    # Written above @command or @read_model, the declaration has already captured its authorization: merge into it,
+    # so the order of the decorators never leaves an artifact open.
+    declared = getattr(holder, "__dict__", {})
+    for key in ("__arc_command__", "__arc_read_model__"):
+        artifact = declared.get(key)
+        if artifact is not None:
+            artifact.authorization = artifact.authorization.merged(options)
     return target
 
 

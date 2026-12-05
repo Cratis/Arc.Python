@@ -205,6 +205,8 @@ def _location(target: Any, namespace: str | None, skip: int) -> Key:
 class _Builder:
     def __init__(self, arc: Arc) -> None:
         self.arc = arc.build()
+        # Read models Arc itself serves (such as availability's) are not part of the application's model.
+        self.read_models = [r for r in self.arc.read_models if not getattr(r.type, "__arc_built_in__", False)]
         self.skip = arc.options.segments_to_skip
         self.style: DisplayStyle = arc.options.display_names
         contribution = contributions_of(arc)
@@ -215,7 +217,7 @@ class _Builder:
         self.appended: dict[type, list[Any]] = {
             c.type: _appended(c, self.known, self.appends) for c in self.arc.commands
         }
-        self.read_model_descriptors = {r.type: r for r in self.arc.read_models}
+        self.read_model_descriptors = {r.type: r for r in self.read_models}
 
     def all_events(self) -> list[Any]:
         events: list[Any] = list(self.event_types)
@@ -226,7 +228,7 @@ class _Builder:
             events.extend(reactor.emits)
         for projection in self.contribution.projections:
             events.extend(projection.consumes)
-        for descriptor in self.arc.read_models:
+        for descriptor in self.read_models:
             events.extend(descriptor.options.consumes)
         return list(dict.fromkeys(events))
 
@@ -256,7 +258,7 @@ class _Builder:
 
         for command in self.arc.commands:
             group(_location_of(command, self.skip)).commands.append(command)
-        for read_model in self.arc.read_models:
+        for read_model in self.read_models:
             group(_location_of(read_model, self.skip)).read_models.append(read_model)
         for reactor in self.contribution.reactors:
             group(_location(reactor.type, reactor.namespace, self.skip)).reactors.append(reactor)

@@ -10,7 +10,7 @@
 #                 published @cratis/arc packages, and the real client works against an Arc for Python server
 # - explorer:     the event model explorer builds, and the committed build matches its sources
 # - samples:      every sample's tests and frontend build
-# - snippets:     the Python snippets of the shared Arc documentation
+# - snippets:     the Python snippets of the shared Arc documentation, and the usage documentation's links and code
 name: Build
 
 concurrency:
@@ -309,3 +309,6 @@ jobs:
         env:
           ARC_REPOSITORY: ${{ github.workspace }}/.arc
         run: python Documentation/validate-client-snippets.py --strict
+
+      - name: Verify the usage documentation
+        run: python Documentation/verify-snippets.py

@@ -101,3 +101,16 @@ def test_introspection(client: TestClient) -> None:
     by_name = next(q for q in queries if q["name"] == "ByName")
     assert by_name["argumentsSchema"]["required"] == ["name"]
     assert by_name["fullyQualifiedName"].endswith("Listing.Author.ByName")
+
+
+def test_authorization_written_above_the_command_decorator_still_applies() -> None:
+    from cratis_arc import command, roles
+    from pydantic import BaseModel
+
+    @roles("Admin")
+    @command
+    class CloseLibrary(BaseModel):
+        def handle(self) -> None:
+            return None
+
+    assert CloseLibrary.__arc_command__.authorization.roles == ("Admin",)  # type: ignore[attr-defined]

@@ -84,6 +84,11 @@ class GenerationResult:
     written: list[Path]
     problems: list[str]
 
+    def __str__(self) -> str:
+        lines = [f"Event model '{self.project}': {len(self.written)} file(s) written in {self.directory}"]
+        lines.extend(f"  problem: {problem}" for problem in self.problems)
+        return "\n".join(lines)
+
 
 def project_id_of(arc: Arc) -> str:
     return _slug(kebab(arc.name.replace(" ", "-")))

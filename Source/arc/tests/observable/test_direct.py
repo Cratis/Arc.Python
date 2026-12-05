@@ -55,6 +55,8 @@ async def test_direct_sse_streams_each_emission(host: ArcHost) -> None:
     stream = await SseStream(host, ROUTE + "all-books").open()
     first = await stream.next()
     assert stream.response_headers["content-type"].startswith("text/event-stream")
+    # A declared length would make an ASGI server (uvicorn) end the stream before its first frame.
+    assert "content-length" not in stream.response_headers
     assert first["data"] == [book("1", "Dune")] and first["isSuccess"] is True and "changeSet" not in first
     assert stream.raw.startswith(b'data: {"correlationId"') and stream.raw.endswith(b"\n\n")
     State.books.next([])
