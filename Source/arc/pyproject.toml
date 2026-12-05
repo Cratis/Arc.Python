@@ -42,3 +42,9 @@ Issues = "https://github.com/Cratis/Arc.Python/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cratis_arc"]
+# The event model explorer, built by Source/event_model_viewer, ships inside the package even if it is ever
+# ignored by git.
+artifacts = ["src/cratis_arc/event_model/explorer/**"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/cratis_arc/event_model/explorer/**"]

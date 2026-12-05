@@ -61,7 +61,7 @@ def _attach_pydantic_schema(cls: type, primitive: Any) -> None:
 
         def from_input(value: Any) -> Any:
             if isinstance(value, cls):
-                return value
+                return value.value
             if isinstance(value, dict) and set(value) == {"value"}:
                 value = value["value"]
             return value

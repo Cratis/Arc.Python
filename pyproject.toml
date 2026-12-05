@@ -21,6 +21,8 @@ package = false
 
 [tool.uv.workspace]
 members = ["Source/*"]
+# The event model explorer is a Node project; its build output ships inside cratis_arc.
+exclude = ["Source/event_model_viewer"]
 
 [tool.ruff]
 line-length = 120

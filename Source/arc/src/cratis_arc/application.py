@@ -38,6 +38,7 @@ from .identity import (
 )
 from .naming import DisplayStyle
 from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
+from .query_health import QueryHealthOptions
 from .responses import ResponseValueHandler
 from .services import Services
 from .tenancy import TenancyOptions
@@ -77,7 +78,12 @@ class ArcOptions:
         correlation_header: The correlation header name.
         query_http_method: ``True`` registers the RFC ``QUERY`` method beside ``GET`` on query routes.
         display_names: How declared ids are shown by the structure and the event model.
-        observable_keep_alive_ms: Keep-alive interval of the observable query hubs.
+        event_model: Serve the event model explorer at ``/.cratis/event-model``. ``None`` serves it in Development.
+        metadata_directory: Where ``cratis-arc build`` embeds metadata such as the event model; defaults to ``.cratis``
+            in the application's first package.
+        event_model_strict: Make the event model's warnings (missing commands, events, read models) build errors.
+        observable_keep_alive_ms: Keep-alive interval of the observable query hubs; ``0`` turns keep-alive off.
+        query_health: Who may read ``/.cratis/queries/health``.
     """
 
     route_prefix: str = "api"
@@ -90,10 +96,12 @@ class ArcOptions:
     display_names: DisplayStyle = "pascal_case"
     observable_keep_alive_ms: int = 25_000
     observable_wait_timeout_seconds: float = 30.0
+    query_health: QueryHealthOptions = field(default_factory=QueryHealthOptions)
     tenancy: TenancyOptions = field(default_factory=TenancyOptions)
     require_authentication_by_default: bool = False
     event_model: bool | None = None
     metadata_directory: str | None = None
+    event_model_strict: bool = False
 
     @property
     def is_development(self) -> bool:
@@ -166,7 +174,11 @@ class Arc:
         self.extensions: list[ArcExtension] = []
         self.http_routes: list[Any] = []
         self.websocket_routes: list[Any] = []
+        self.built_in_read_models: list[tuple[type, tuple[Any, ...]]] = []
         self._built = False
+        from .event_model.hosting import install as install_event_model
+
+        install_event_model(self)
         self.command_pipeline = CommandPipeline(self)
         self.query_pipeline = QueryPipeline(self)
         for extension in extensions:
@@ -230,6 +242,15 @@ class Arc:
         (self.websocket_routes if isinstance(route, WebSocketRoute) else self.http_routes).append(route)
         return self
 
+    def add_read_model(self, read_model: type, *queries: Any) -> Arc:
+        """Serve a read model an integration ships (``/.cratis/availability``), whatever ``packages`` says.
+
+        ``read_model`` carries ``__arc_read_model__`` and ``queries`` are its ``QueryFunction`` objects; neither is in
+        the global registry, so only applications that add them serve them. Call it before the host is built.
+        """
+        self.built_in_read_models.append((read_model, tuple(queries)))
+        return self
+
     def on_startup(self, callback: Callable[[], Any]) -> Arc:
         self.startup.append(callback)
         return self
@@ -266,6 +287,9 @@ class Arc:
             if not included(target):
                 continue
             self.queries.append(describe_query(function, read_models, routes))
+        for read_model, functions in self.built_in_read_models:
+            read_models[read_model] = describe_read_model(read_model)
+            self.queries.extend(describe_query(f, read_models, routes) for f in functions)
         self.queries.sort(key=lambda q: q.fully_qualified_name)
         self.read_models = sorted(read_models.values(), key=lambda r: r.full_name)
 

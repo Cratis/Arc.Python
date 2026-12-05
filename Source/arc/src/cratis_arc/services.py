@@ -15,7 +15,7 @@ from .types import resolved_signature
 if TYPE_CHECKING:
     from .context import ArcContext
 
-__all__ = ["ServiceResolver", "Services", "UnresolvedDependencyError", "invoke"]
+__all__ = ["Deferred", "ServiceResolver", "Services", "UnresolvedDependencyError", "invoke"]
 
 Lifetime = Literal["singleton", "scoped", "transient"]
 
@@ -37,6 +37,17 @@ class ServiceResolver(Protocol):
     """
 
     def __call__(self, annotation: Any, context: ArcContext) -> Any: ...
+
+
+@dataclass(frozen=True)
+class Deferred:
+    """A resolution a resolver can only complete asynchronously, such as reading a read model from a store.
+
+    A resolver returns ``Deferred(lambda: fetch(...))``; :func:`invoke` awaits it before calling the handler, validator,
+    ``provide`` or query that asked for it. Synchronous resolution (:meth:`Services.resolve`) returns it as is.
+    """
+
+    resolve: Callable[[], Awaitable[Any]]
 
 
 @dataclass
@@ -177,6 +188,8 @@ async def invoke(
                 raise UnresolvedDependencyError(annotation, name)
             continue
         value = context.arc.services.try_resolve(annotation, context)
+        if isinstance(value, Deferred):
+            value = await value.resolve()
         if value is Services.NOT_RESOLVED:
             if parameter.default is not inspect.Parameter.empty:
                 continue

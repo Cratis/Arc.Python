@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cratis-arc-mongodb"
+version = "0.1.0"
+description = "MongoDB for Cratis Arc for Python: tenant-aware read model collections and observable queries over change streams"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Cratis", email = "post@cratis.io" }]
+keywords = ["cratis", "arc", "cqrs", "mongodb", "pymongo", "change-streams", "multi-tenancy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Database",
+    "Typing :: Typed",
+]
+dependencies = [
+    "cratis-arc",
+    "pymongo>=4.10,<5",
+]
+
+[project.urls]
+Homepage = "https://github.com/Cratis/Arc.Python"
+Documentation = "https://github.com/Cratis/Arc.Python/tree/main/Source/arc_mongodb#readme"
+Repository = "https://github.com/Cratis/Arc.Python.git"
+Issues = "https://github.com/Cratis/Arc.Python/issues"
+
+[tool.uv.sources]
+cratis-arc = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cratis_arc_mongodb"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["mongodb: needs a MongoDB replica set (MONGODB_URL)"]

@@ -1,0 +1,170 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Books: events, a reducer, a projection, a reactor, a constraint, commands and a query."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+from cratis_arc import Result, ValidationResult, command, concept, query, read_model
+from cratis_arc_chronicle import ForEventSource
+from cratis_chronicle import (
+    ConcurrencyScope,
+    ConstraintBuilder,
+    EventSequence,
+    ProjectionBuilder,
+    constraint,
+    event_type,
+    projection,
+    reactor,
+    reducer,
+)
+from pydantic import BaseModel, Field
+
+
+@concept
+@dataclass(frozen=True)
+class BookId:
+    value: UUID
+
+
+@event_type(id="book-added")
+@dataclass
+class BookAdded:
+    title: str
+    isbn: str
+
+
+@event_type
+@dataclass
+class BookBorrowed:
+    borrower: str
+
+
+@event_type
+@dataclass
+class BookShelved:
+    shelf: str
+
+
+@event_type
+@dataclass
+class ShelfFilled:
+    book: str
+
+
+@dataclass
+class BookLoans:
+    title: str = ""
+    on_loan: bool = False
+
+
+@dataclass
+class Shelf:
+    name: str = ""
+
+
+@reducer(BookLoans)
+class BookLoansReducer:
+    def added(self, event: BookAdded, current: BookLoans | None) -> BookLoans:
+        return BookLoans(title=event.title)
+
+    def borrowed(self, event: BookBorrowed, current: BookLoans | None) -> BookLoans | None:
+        return BookLoans(title=current.title, on_loan=True) if current else None
+
+
+@projection(Shelf)
+class ShelfProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(BookShelved).set("name", from_="shelf")
+        builder.removed_with(ShelfFilled)
+
+
+@reactor
+class LoanNotifications:
+    def borrowed(self, event: BookBorrowed) -> None:
+        return None
+
+
+@constraint
+class UniqueIsbn:
+    def define(self, builder: ConstraintBuilder) -> None:
+        builder.unique("unique-isbn").on(BookAdded, "isbn")
+
+
+@command
+class AddBook(BaseModel):
+    """The id field is a concept, so it is the event source id."""
+
+    id: BookId
+    title: str
+    isbn: str
+
+    def handle(self) -> BookAdded:
+        return BookAdded(title=self.title, isbn=self.isbn)
+
+
+@command
+class RegisterBook(BaseModel):
+    """No key: the id the handler returns is the event source id, and the response."""
+
+    title: str
+
+    def handle(self) -> tuple[BookId, BookAdded]:
+        return BookId(uuid4()), BookAdded(title=self.title, isbn="")
+
+
+@command
+class BorrowBook(BaseModel):
+    book_id: BookId = Field(json_schema_extra={"key": True})
+    borrower: str
+
+    def handle(self, loans: BookLoans | None) -> Result[BookBorrowed, ValidationResult]:
+        if loans is None:
+            return Result.failure(ValidationResult.error("The book does not exist", ["book_id"]))
+        if loans.on_loan:
+            return Result.failure(ValidationResult.error("The book is on loan", ["book_id"]))
+        return Result.success(BookBorrowed(borrower=self.borrower))
+
+
+@command
+class BorrowExistingBook(BaseModel):
+    book_id: BookId = Field(json_schema_extra={"key": True})
+
+    def handle(self, loans: BookLoans) -> BookBorrowed:
+        return BookBorrowed(borrower="someone")
+
+
+@command(event_source_id="book")
+class ShelveBook(BaseModel):
+    book: BookId
+    shelf: str
+    shelf_tail: int | None = None
+
+    def handle(self) -> list[object]:
+        scope = ConcurrencyScope(self.shelf_tail) if self.shelf_tail is not None else None
+        return [
+            BookShelved(shelf=self.shelf),
+            BookShelved(shelf=self.shelf.upper()),
+            ForEventSource(self.shelf, ShelfFilled(book=str(self.book)), concurrency_scope=scope),
+        ]
+
+
+@command
+class Unkeyed(BaseModel):
+    title: str
+
+    def handle(self) -> BookAdded:
+        return BookAdded(title=self.title, isbn="")
+
+
+@read_model
+class BookHistory(BaseModel):
+    event_type: str
+
+    @query
+    async def history_of(book_id: str, event_log: EventSequence) -> list[BookHistory]:
+        events = await event_log.get_for_event_source_id(book_id)
+        return [BookHistory(event_type=e.context.event_type.id) for e in events]

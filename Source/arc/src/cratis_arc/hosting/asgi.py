@@ -27,6 +27,7 @@ from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
 from ..introspection import commands_catalog, identity_details_schema, queries_catalog
 from ..results import CommandResult, QueryResult, ValidationResult
+from ..structure import application_structure
 from ..wire import dumps, encode
 from .request import AuthenticationFailed, build_context, correlation_of, query_context_from, split_query_string
 
@@ -277,6 +278,7 @@ class ArcHost:
             "/.cratis/commands": lambda: commands_catalog(self.arc),
             "/.cratis/queries": lambda: queries_catalog(self.arc),
             "/.cratis/identity-details/schema": lambda: identity_details_schema(self.arc),
+            "/.cratis/structure": lambda: application_structure(self.arc),
         }
         per_user: dict[str, Callable[[ArcContext], Awaitable[Any]]] = {
             "/.cratis/users": self.users,

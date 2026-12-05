@@ -35,7 +35,13 @@ NOT_READY: Any = _NotReady()
 
 
 class Observable(Generic[T]):
-    """A stream of values. Subclass it, or use :class:`ObservableSubject` or :func:`observe`."""
+    """A stream of values. Subclass it, or use :class:`ObservableSubject` or :func:`observe`.
+
+    ``identity_key`` names the item key (snake_case or camelCase) that identifies the items of a collection when the
+    hubs compute change sets; ``None`` uses ``id``.
+    """
+
+    identity_key: str | None = None
 
     def current(self) -> T:
         """The value an HTTP snapshot can serve now, or :data:`NOT_READY`."""
@@ -56,8 +62,9 @@ class ObservableSubject(Observable[T]):
     >>> subject.next([1, 2, 3])
     """
 
-    def __init__(self, initial: Any = NOT_READY) -> None:
+    def __init__(self, initial: Any = NOT_READY, *, identity_key: str | None = None) -> None:
         self._value: Any = initial
+        self.identity_key = identity_key
         self._queues: set[asyncio.Queue[Any]] = set()
         self._completed = False
         self._on_close: list[Callable[[], Awaitable[None] | None]] = []
@@ -86,6 +93,9 @@ class ObservableSubject(Observable[T]):
         self._on_close.append(callback)
 
     async def close(self) -> None:
+        """Run the close callbacks once no subscriber remains; a host may call it after each subscriber leaves."""
+        if self._queues:
+            return
         for callback in self._on_close:
             result = callback()
             if asyncio.iscoroutine(result):
@@ -129,14 +139,17 @@ def _offer_latest(queue: asyncio.Queue[Any], value: Any) -> None:
 
 
 class _GeneratorObservable(Observable[T]):
-    def __init__(self, factory: Callable[[], AsyncIterator[T]]) -> None:
+    def __init__(self, factory: Callable[[], AsyncIterator[T]], identity_key: str | None = None) -> None:
         self._factory = factory
+        self.identity_key = identity_key
 
     def subscribe(self) -> AsyncIterator[T]:
         return self._factory()
 
 
-def observe(factory: Callable[[], AsyncIterator[T]] | AsyncIterator[T]) -> Observable[T]:
+def observe(
+    factory: Callable[[], AsyncIterator[T]] | AsyncIterator[T], *, identity_key: str | None = None
+) -> Observable[T]:
     """An observable over an async generator (or a function creating one per subscriber).
 
     >>> async def ticks():
@@ -144,9 +157,9 @@ def observe(factory: Callable[[], AsyncIterator[T]] | AsyncIterator[T]) -> Obser
     >>> stream = observe(ticks)
     """
     if callable(factory) and not hasattr(factory, "__anext__"):
-        return _GeneratorObservable(factory)  # type: ignore[arg-type]
+        return _GeneratorObservable(factory, identity_key)  # type: ignore[arg-type]
     iterator = factory
-    return _GeneratorObservable(lambda: iterator)  # type: ignore[arg-type,return-value]
+    return _GeneratorObservable(lambda: iterator, identity_key)  # type: ignore[arg-type,return-value]
 
 
 def as_observable(value: Any) -> Observable[Any] | None:
