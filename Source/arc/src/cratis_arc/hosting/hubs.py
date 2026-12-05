@@ -254,6 +254,8 @@ class EventStream(Response):
     ) -> None:
         merged = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **(headers or {})}
         super().__init__(None, status_code=200, headers=merged)
+        # A stream has no length: the `content-length: 0` Starlette adds for an empty body makes servers end it.
+        self.raw_headers = [(k, v) for k, v in self.raw_headers if k != b"content-length"]
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._on_start = on_start
         self._on_close = on_close
