@@ -1,0 +1,46 @@
+# Development workspace: the packages under Source/ and the samples. Each package has its own pyproject.toml.
+[project]
+name = "arc-python-workspace"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "mypy>=1.11",
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "uvicorn>=0.30",
+    "websockets>=12",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["Source/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["**/node_modules", "**/.venv"]
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP"]
+ignore = ["B008"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["Source/arc/tests"]
+markers = [
+    "mongodb: needs a MongoDB replica set (MONGODB_URL)",
+    "chronicle: needs a Chronicle development kernel (CHRONICLE_CONNECTION_STRING)",
+]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = false

@@ -1,0 +1,412 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""The Arc application: options, discovery, extensions and the registry of descriptors."""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import os
+import pkgutil
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from .artifacts import AuthorizationOptions, registered_commands, registered_queries, registered_read_models
+from .authentication import AuthenticationHandler, ForwardedIdentityHandler
+from .authorization import AuthorizationDecision, AuthorizationSettings, NamespaceAuthorization, authorize_operation
+from .context import ArcContext, Principal, QueryContext
+from .descriptors import (
+    CommandDescriptor,
+    QueryDescriptor,
+    ReadModelDescriptor,
+    RouteOptions,
+    describe_command,
+    describe_query,
+    describe_read_model,
+)
+from .identity import (
+    DevelopmentTenant,
+    DevelopmentUser,
+    IdentitySettings,
+    TenantsProvider,
+    UsersProvider,
+    _ProviderRegistration,
+    registered_identity_providers,
+)
+from .naming import DisplayStyle
+from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
+from .responses import ResponseValueHandler
+from .services import Services
+from .tenancy import TenancyOptions
+
+if TYPE_CHECKING:
+    from starlette.applications import Starlette
+
+__all__ = ["Arc", "ArcExtension", "ArcOptions"]
+
+logger = logging.getLogger("cratis_arc")
+
+Environment = Literal["Development", "Production"]
+
+
+def _environment_from_variables() -> str:
+    for variable in ("CRATIS_ENVIRONMENT", "ARC_ENVIRONMENT", "ASPNETCORE_ENVIRONMENT", "ENVIRONMENT"):
+        value = os.environ.get(variable)
+        if value:
+            return value
+    return "Production"
+
+
+@dataclass
+class ArcOptions:
+    """Configuration of an Arc application.
+
+    Args:
+        route_prefix: Prefix of conventional routes (``api``).
+        segments_to_skip: Leading namespace segments left out of routes, proxy folders and the structure (``1``,
+            the top-level package).
+        environment: ``Development`` turns on exception detail, anonymous discovery routes and the development tools
+            (availability overrides, event model explorer). Defaults to ``CRATIS_ENVIRONMENT``, then ``Production``.
+        introspection: ``"anonymous"``, ``"authenticated"``, or ``False`` to remove the discovery routes.
+            ``None`` serves them anonymously in Development and to authenticated callers elsewhere.
+        trust_forwarded_identity_headers: Authenticate from ``x-ms-client-principal`` headers (Azure, Lens). Only
+            behind ingress that strips them from clients. ``None`` trusts them in Development only.
+        correlation_header: The correlation header name.
+        query_http_method: ``True`` registers the RFC ``QUERY`` method beside ``GET`` on query routes.
+        display_names: How declared ids are shown by the structure and the event model.
+        observable_keep_alive_ms: Keep-alive interval of the observable query hubs.
+    """
+
+    route_prefix: str = "api"
+    segments_to_skip: int = 1
+    environment: str = field(default_factory=_environment_from_variables)
+    introspection: Literal["anonymous", "authenticated", False] | None = None
+    trust_forwarded_identity_headers: bool | None = None
+    correlation_header: str = "X-Correlation-ID"
+    query_http_method: bool = True
+    display_names: DisplayStyle = "pascal_case"
+    observable_keep_alive_ms: int = 25_000
+    observable_wait_timeout_seconds: float = 30.0
+    tenancy: TenancyOptions = field(default_factory=TenancyOptions)
+    require_authentication_by_default: bool = False
+    event_model: bool | None = None
+    metadata_directory: str | None = None
+
+    @property
+    def is_development(self) -> bool:
+        return self.environment.lower() == "development"
+
+    @property
+    def introspection_mode(self) -> Literal["anonymous", "authenticated", False]:
+        if self.introspection is None:
+            return "anonymous" if self.is_development else "authenticated"
+        return self.introspection
+
+    @property
+    def trusts_forwarded_identity(self) -> bool:
+        if self.trust_forwarded_identity_headers is None:
+            return self.is_development
+        return self.trust_forwarded_identity_headers
+
+    @property
+    def routes(self) -> RouteOptions:
+        return RouteOptions(self.route_prefix, self.segments_to_skip)
+
+
+class ArcExtension(Protocol):
+    """An integration (MongoDB, Chronicle, availability...) that configures the application."""
+
+    def configure(self, arc: Arc) -> None: ...
+
+
+class Arc:
+    """An Arc application.
+
+    >>> arc = Arc("Library", packages=["library"])
+    >>> app = arc.asgi()  # doctest: +SKIP
+
+    Args:
+        name: The application name, shown by the structure and the event model.
+        packages: Packages (dotted names) whose commands, read models and queries the application serves. Every
+            module below them is imported. Leave empty to serve everything decorated so far.
+        options: :class:`ArcOptions`.
+    """
+
+    def __init__(
+        self,
+        name: str = "Arc",
+        *,
+        packages: Sequence[str] = (),
+        options: ArcOptions | None = None,
+        extensions: Sequence[ArcExtension] = (),
+    ) -> None:
+        self.name = name
+        self.packages = list(packages)
+        self.options = options or ArcOptions()
+        self.services = Services()
+        self.authentication_handlers: list[AuthenticationHandler] = []
+        self.authorization = AuthorizationSettings(
+            require_authentication_by_default=self.options.require_authentication_by_default
+        )
+        self.response_handlers: list[ResponseValueHandler] = []
+        self.command_filters: list[CommandFilter] = []
+        self.query_filters: list[QueryFilter] = []
+        self.availability_gates: list[AvailabilityGate] = []
+        self.identity = IdentitySettings()
+        self.identity_provider: _ProviderRegistration | None = None
+        self.commands: list[CommandDescriptor] = []
+        self.read_models: list[ReadModelDescriptor] = []
+        self.queries: list[QueryDescriptor] = []
+        self.features: dict[str, Any] = {}
+        self.startup: list[Callable[[], Any]] = []
+        self.shutdown: list[Callable[[], Any]] = []
+        self.extensions: list[ArcExtension] = []
+        self.http_routes: list[Any] = []
+        self.websocket_routes: list[Any] = []
+        self._built = False
+        self.command_pipeline = CommandPipeline(self)
+        self.query_pipeline = QueryPipeline(self)
+        for extension in extensions:
+            self.use(extension)
+
+    # -- configuration ------------------------------------------------------------------------------------------
+
+    def use(self, extension: ArcExtension) -> Arc:
+        """Add an integration."""
+        self.extensions.append(extension)
+        extension.configure(self)
+        return self
+
+    def add_authentication_handler(self, handler: AuthenticationHandler) -> Arc:
+        self.authentication_handlers.append(handler)
+        return self
+
+    def add_response_handler(self, handler: ResponseValueHandler) -> Arc:
+        self.response_handlers.append(handler)
+        return self
+
+    def add_command_filter(self, command_filter: CommandFilter) -> Arc:
+        self.command_filters.append(command_filter)
+        return self
+
+    def add_query_filter(self, query_filter: QueryFilter) -> Arc:
+        self.query_filters.append(query_filter)
+        return self
+
+    def add_availability_gate(self, gate: AvailabilityGate) -> Arc:
+        self.availability_gates.append(gate)
+        return self
+
+    def authorize_namespace(
+        self,
+        namespace: str,
+        *,
+        roles: Sequence[str] = (),
+        policies: Sequence[Callable[..., Any]] = (),
+    ) -> Arc:
+        """Authorize every command and query below ``namespace`` (``"Library.Admin"``) in one place."""
+        self.authorization.namespaces.append(
+            NamespaceAuthorization(namespace=namespace, roles=tuple(roles), policies=tuple(policies))
+        )
+        return self
+
+    def development_users(self, provider: UsersProvider | Sequence[DevelopmentUser]) -> Arc:
+        """Users ``/.cratis/users`` lists for Lens: a sequence, or a function returning one."""
+        self.identity.users.append(provider if callable(provider) else (lambda: list(provider)))
+        return self
+
+    def development_tenants(self, provider: TenantsProvider | Sequence[DevelopmentTenant]) -> Arc:
+        """Tenants ``/.cratis/tenants`` lists for Lens."""
+        self.identity.tenants.append(provider if callable(provider) else (lambda: list(provider)))
+        return self
+
+    def add_route(self, route: Any) -> Arc:
+        """Add an :class:`~cratis_arc.hosting.routes.HttpRoute` or ``WebSocketRoute`` to the host."""
+        from .hosting.routes import WebSocketRoute
+
+        (self.websocket_routes if isinstance(route, WebSocketRoute) else self.http_routes).append(route)
+        return self
+
+    def on_startup(self, callback: Callable[[], Any]) -> Arc:
+        self.startup.append(callback)
+        return self
+
+    def on_shutdown(self, callback: Callable[[], Any]) -> Arc:
+        self.shutdown.append(callback)
+        return self
+
+    # -- discovery ----------------------------------------------------------------------------------------------
+
+    def build(self) -> Arc:
+        """Import the packages and describe every command, read model and query. Idempotent."""
+        if self._built:
+            return self
+        for package in self.packages:
+            _import_all(package)
+
+        def included(target: Any) -> bool:
+            module = getattr(target, "__module__", "") or ""
+            if not self.packages:
+                return True
+            return any(module == p or module.startswith(p + ".") for p in self.packages)
+
+        routes = self.options.routes
+        self.commands = sorted(
+            (describe_command(c, routes) for c in registered_commands() if included(c)), key=lambda d: d.full_name
+        )
+        read_models = {r: describe_read_model(r) for r in registered_read_models() if included(r)}
+        self.queries = []
+        for function in registered_queries():
+            target = function.owner or function.function
+            if function.owner is not None and function.owner not in read_models:
+                continue
+            if not included(target):
+                continue
+            self.queries.append(describe_query(function, read_models, routes))
+        self.queries.sort(key=lambda q: q.fully_qualified_name)
+        self.read_models = sorted(read_models.values(), key=lambda r: r.full_name)
+
+        if self.identity_provider is None:
+            providers = [p for p in registered_identity_providers() if included(p.function)]
+            if len(providers) > 1:
+                names = ", ".join(p.function.__qualname__ for p in providers)
+                raise RuntimeError(f"Only one identity details provider may exist, found: {names}")
+            self.identity_provider = providers[0] if providers else None
+
+        if self.options.trusts_forwarded_identity and not any(
+            isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
+        ):
+            self.authentication_handlers.append(ForwardedIdentityHandler())
+        _check_routes(self)
+        self._built = True
+        return self
+
+    def set_identity_provider(self, function: Callable[..., Any], details: Any = None) -> Arc:
+        self.identity_provider = _ProviderRegistration(function, details)
+        return self
+
+    def command(self, name: str) -> CommandDescriptor:
+        """The descriptor of a command by full name, class name or type."""
+        self.build()
+        for descriptor in self.commands:
+            if name in (descriptor.full_name, descriptor.name):
+                return descriptor
+        raise KeyError(name)
+
+    def command_for(self, command_type: type) -> CommandDescriptor:
+        self.build()
+        for descriptor in self.commands:
+            if descriptor.type is command_type:
+                return descriptor
+        raise KeyError(command_type.__qualname__)
+
+    def query(self, name: str) -> QueryDescriptor:
+        """The descriptor of a query by fully qualified name."""
+        self.build()
+        for descriptor in self.queries:
+            if name.lower() == descriptor.fully_qualified_name.lower():
+                return descriptor
+        raise KeyError(name)
+
+    def query_for(self, function: Any) -> QueryDescriptor:
+        self.build()
+        raw = getattr(function, "function", function)
+        for descriptor in self.queries:
+            if descriptor.function is raw:
+                return descriptor
+        raise KeyError(getattr(raw, "__qualname__", str(raw)))
+
+    # -- running ------------------------------------------------------------------------------------------------
+
+    def context(
+        self,
+        *,
+        principal: Principal | None = None,
+        tenant_id: str | None = None,
+        correlation_id: uuid.UUID | None = None,
+        query: QueryContext | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> ArcContext:
+        """A context for running commands and queries in process (tests, jobs, background work)."""
+        self.build()
+        context = ArcContext(arc=self)
+        if principal is not None:
+            context.principal = principal
+        if tenant_id is not None:
+            context.tenant_id = tenant_id
+        if correlation_id is not None:
+            context.correlation_id = correlation_id
+        if query is not None:
+            context.query = query
+        if headers is not None:
+            context.headers = headers
+        return context
+
+    async def execute(self, command: Any, context: ArcContext | None = None) -> Any:
+        """Execute a command instance in process, through the whole pipeline. Returns the ``CommandResult``."""
+        from .wire import encode
+
+        descriptor = self.command_for(type(command))
+        return await self.command_pipeline.execute(descriptor, encode(command), context or self.context())
+
+    async def perform(self, query: Any, context: ArcContext | None = None, **arguments: Any) -> Any:
+        """Perform a query (its function, or its fully qualified name) in process. Returns the ``QueryResult``."""
+        descriptor = self.query(query) if isinstance(query, str) else self.query_for(query)
+        from .wire import encode
+
+        execution = await self.query_pipeline.perform(
+            descriptor, {k: encode(v) for k, v in arguments.items()}, context or self.context()
+        )
+        return execution.result
+
+    async def gate(
+        self, context: ArcContext, descriptor: CommandDescriptor | QueryDescriptor, arguments: dict[str, Any]
+    ) -> GateOutcome | None:
+        for gate in self.availability_gates:
+            outcome = await gate(context, descriptor, arguments)
+            if outcome is not None:
+                return outcome
+        return None
+
+    async def authorize(
+        self, context: ArcContext, options: AuthorizationOptions, full_name: str, target: Any
+    ) -> AuthorizationDecision:
+        return await authorize_operation(context, options, full_name, self.authorization, target)
+
+    def asgi(self) -> Starlette:
+        """The ASGI application serving the Arc HTTP contract. Mount it, or run it with uvicorn."""
+        from .hosting.asgi import create_app
+
+        return create_app(self)
+
+
+def _check_routes(arc: Arc) -> None:
+    seen: dict[str, str] = {}
+    for descriptor in arc.commands:
+        _claim(seen, descriptor.route, descriptor.full_name)
+    for query in arc.queries:
+        _claim(seen, query.route, query.fully_qualified_name)
+
+
+def _claim(seen: dict[str, str], route: str, owner: str) -> None:
+    key = route.lower()
+    if key in seen and seen[key] != owner:
+        raise RuntimeError(f"'{owner}' and '{seen[key]}' resolve to the same route '{route}'")
+    seen[key] = owner
+
+
+def _import_all(package: str) -> None:
+    module = importlib.import_module(package)
+    path = getattr(module, "__path__", None)
+    if path is None:
+        return
+    for info in pkgutil.walk_packages(path, prefix=package + "."):
+        name = info.name
+        if any(part.startswith("_") and part != "__init__" for part in name.split(".")[1:]):
+            continue
+        if name.split(".")[-1] in ("tests", "test", "conftest"):
+            continue
+        importlib.import_module(name)
