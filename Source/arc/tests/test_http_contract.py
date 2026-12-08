@@ -6,7 +6,7 @@ import json
 import uuid
 
 import pytest
-from cratis_arc import Arc, ArcOptions
+from cratis_arc import Arc, ArcOptions, TenancyOptions
 from starlette.testclient import TestClient
 
 from .fixtures.library.authors import listing, registration
@@ -114,3 +114,44 @@ def test_authorization_written_above_the_command_decorator_still_applies() -> No
             return None
 
     assert CloseLibrary.__arc_command__.authorization.roles == ("Admin",)  # type: ignore[attr-defined]
+
+
+def test_context_names_the_tenant_header_and_lists_the_headers() -> None:
+    arc = Arc(
+        "Library",
+        packages=["tests.fixtures.library"],
+        options=ArcOptions(environment="Development", segments_to_skip=3, tenancy=TenancyOptions(header="X-Tenant")),
+    )
+    arc.development_header("x-client-id", "{user.id}", "The subject").development_header(" ", "ignored")
+    arc.development_header("x-org-id", "{user.claims.org_id}").development_identity_headers()
+
+    response = TestClient(arc.asgi()).get("/.cratis/context")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "tenantHeader": "X-Tenant",
+        "replaceIdentityHeaders": True,
+        "headers": [
+            {"name": "x-client-id", "value": "{user.id}", "description": "The subject"},
+            {"name": "x-org-id", "value": "{user.claims.org_id}", "description": ""},
+        ],
+    }
+    assert response.headers["cache-control"] == "no-store, private"
+
+
+def test_context_defaults_to_the_tenant_header_and_no_headers(client: TestClient) -> None:
+    assert client.get("/.cratis/context").json() == {
+        "tenantHeader": "x-cratis-tenant-id",
+        "replaceIdentityHeaders": False,
+        "headers": [],
+    }
+
+
+def test_context_has_no_tenant_header_when_something_else_selects_the_tenant() -> None:
+    arc = Arc(
+        "Library",
+        packages=["tests.fixtures.library"],
+        options=ArcOptions(environment="Development", segments_to_skip=3, tenancy=TenancyOptions(resolver="query")),
+    )
+
+    assert TestClient(arc.asgi()).get("/.cratis/context").json()["tenantHeader"] is None

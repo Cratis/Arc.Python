@@ -16,6 +16,7 @@ from .authentication import (
 from .concepts import concept, is_concept
 from .context import DEFAULT_TENANT, ArcContext, Claim, Principal, QueryContext, current_context
 from .identity import (
+    DevelopmentHeader,
     DevelopmentTenant,
     DevelopmentUser,
     IdentityContext,
@@ -57,6 +58,7 @@ __all__ = [
     "Claim",
     "CommandContext",
     "CommandResult",
+    "DevelopmentHeader",
     "DevelopmentTenant",
     "DevelopmentUser",
     "ForwardedIdentityHandler",

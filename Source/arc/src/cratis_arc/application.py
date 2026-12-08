@@ -28,6 +28,7 @@ from .descriptors import (
     describe_read_model,
 )
 from .identity import (
+    DevelopmentHeader,
     DevelopmentTenant,
     DevelopmentUser,
     IdentitySettings,
@@ -233,6 +234,18 @@ class Arc:
     def development_tenants(self, provider: TenantsProvider | Sequence[DevelopmentTenant]) -> Arc:
         """Tenants ``/.cratis/tenants`` lists for Lens."""
         self.identity.tenants.append(provider if callable(provider) else (lambda: list(provider)))
+        return self
+
+    def development_header(self, name: str, value: str = "", description: str = "") -> Arc:
+        """A header ``/.cratis/context`` asks Lens to send with the selected user and tenant, such as
+        ``arc.development_header("x-client-id", "{user.id}", "The subject the gateway authenticated")``."""
+        self.identity.headers.append(DevelopmentHeader(name=name, value=value, description=description))
+        return self
+
+    def development_identity_headers(self, replace: bool = True) -> Arc:
+        """Say that the development headers carry the identity, so Lens leaves out the Microsoft
+        ``x-ms-client-principal*`` ones: for authentication that reads other headers."""
+        self.identity.replace_identity_headers = replace
         return self
 
     def add_route(self, route: Any) -> Arc:

@@ -137,6 +137,20 @@ class DevelopmentTenant:
     name: str
 
 
+@dataclass(frozen=True)
+class DevelopmentHeader:
+    """An HTTP header a development tool such as Lens sends with the selected user and tenant.
+
+    ``value`` may use variables the tool fills from the selected user and tenant, such as ``{user.id}``,
+    ``{user.name}``, ``{user.roles}``, ``{user.claims.org_id}`` and ``{tenant.id}``. A header the tool cannot fill is
+    left out, and the developer can override each value in the tool.
+    """
+
+    name: str
+    value: str = ""
+    description: str = ""
+
+
 UsersProvider = Callable[..., Sequence[DevelopmentUser] | Any]
 TenantsProvider = Callable[..., Sequence[DevelopmentTenant] | Any]
 
@@ -183,3 +197,5 @@ async def resolve_identity(provider: _ProviderRegistration | None, context: ArcC
 class IdentitySettings:
     users: list[UsersProvider] = field(default_factory=list)
     tenants: list[TenantsProvider] = field(default_factory=list)
+    headers: list[DevelopmentHeader] = field(default_factory=list)
+    replace_identity_headers: bool = False
