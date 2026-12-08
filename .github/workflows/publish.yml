@@ -1,0 +1,78 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Cuts the tag and the GitHub release for a merge to main. Nothing is published to PyPI: the packages install from
+# GitHub until they are on PyPI. The pull request checks of the Build workflow already ran on the merge commit.
+name: Release Arc for Python
+
+# Never cancel a release in flight. On push every merge to main shares one group, so cancelling would let the
+# next merge kill a run that may already have tagged but not yet cut the release. Keep up to 100 pending runs in
+# FIFO order with `queue: max` (Cratis/Workflows#162). Omit `cancel-in-progress`: GitHub rejects it with `queue: max`.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+permissions:
+  issues: write
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release'
+        required: true
+        default: '0.0.0'
+        type: string
+      release-notes:
+        description: 'Release notes'
+        required: true
+        default: 'No release notes'
+        type: string
+
+  # Releasing on push rather than on the pull_request closed event is deliberate: a pull request from a fork has a
+  # read-only token even on merge, whereas a push to main always has the full token, and the release action finds
+  # the merged pull request and its label from the commit.
+  push:
+    branches:
+      - main
+    paths:
+      - "Source/**"
+      - "pyproject.toml"
+
+jobs:
+  release:
+    name: Tag and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      publish: ${{ steps.release.outputs.should-publish }}
+      reason: ${{ steps.release.outputs.reason }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Release
+        id: release
+        uses: cratis/release-action@v1
+        with:
+          version: ${{ github.event.inputs.version }}
+          release-notes: ${{ github.event.inputs.release-notes }}
+
+  verify-released:
+    # A merge that releases nothing silently costs a release: the release job succeeds and the run reports green.
+    # Fail for the reasons that mean something went wrong. Releasing nothing is routine for the others: a commit
+    # pushed straight to main, a Dependabot merge, a re-run of a run that already released.
+    if: always() && needs.release.result == 'success' && contains(fromJSON('["no-label", "error"]'), needs.release.outputs.reason)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [release]
+    steps:
+      - name: Report that nothing was released
+        run: |
+          echo "::error::No release was cut (reason: ${{ needs.release.outputs.reason }}). For 'no-label', add exactly one of major, minor or patch to the merged pull request and re-run this workflow - see the Verify Pull Request Policy check, which is meant to catch this before the merge."
+          exit 1
