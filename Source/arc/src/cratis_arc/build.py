@@ -25,6 +25,7 @@ Configuration comes from ``[tool.cratis-arc]`` in the nearest ``pyproject.toml``
     proxies = "frontend/src/api"   # output folder, relative to pyproject.toml
     segments_to_skip = 1
     beside_source = false
+    availability_tree = "frontend/src/generated/availability.ts"   # optional: the structure clients navigate
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ ENTRY_POINT_GROUP = "cratis_arc.build_steps"
 BUILTIN_STEP_MODULES: tuple[str, ...] = (
     "cratis_arc.event_model",
     "cratis_arc.availability.manifest",
+    "cratis_arc.availability.tree",
 )
 
 

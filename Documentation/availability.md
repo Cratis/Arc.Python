@@ -201,6 +201,27 @@ availability = "metadata"
 
 `cratis_arc.availability.manifest.write_manifest(arc, directory)` writes it from code.
 
+## The availability tree
+
+Clients ask about a module, a feature, a sub-feature or a slice as well as about a command or query. The server lists only the parts that are not available, and a gate or suspension on a level closes every part below it, so a client derives a level from its parts: it is available when at least one part below it is. For that it needs the structure of the application. Set `availability_tree` to a file and `cratis-arc build` writes it:
+
+```toml
+[tool.cratis-arc]
+availability_tree = "frontend/src/generated/availability.ts"
+```
+
+```typescript
+export const availability = {
+    Fleet: {
+        Vessels: {
+            Dock: { DockVessel: 'Fleet.Vessels.Dock.DockVessel' }
+        }
+    }
+} as const;
+```
+
+The levels are the slice location the proxies carry (a feature with sub-features, `Commercial.Packages`, is one level for each name), and the leaves are named by what the server reports. `isAvailable` and `reason` are members of every node on the client, so a level or part cannot be named like that; the build stops and says which. It is optional and written only when the key is set. React clients pass it to `useAvailability`.
+
 ## Related
 
 - [Authorization and identity](authorization-and-identity.md): who may use what exists.
