@@ -15,6 +15,7 @@ An Arc for Python application describes itself under `/.cratis`: its commands an
 | `GET /.cratis/identity-details/schema` | The JSON schema of the identity details, or `{}` |
 | `GET /.cratis/users` | The [development users](authorization-and-identity.md#development-users-and-tenants) |
 | `GET /.cratis/tenants` | The development tenants |
+| `GET /.cratis/context` | The header that selects the tenant and the [headers Lens should send](authorization-and-identity.md#development-context) |
 
 ```json
 [{"name": "DockVessel", "namespace": "Fleet.Docking", "route": "/api/fleet/docking/dock-vessel", "type": "Harbor.Fleet.Docking.DockVessel", "documentationSummary": "", "payloadSchema": {"type": "object", "properties": {"vesselId": {"type": "string"}}, "required": ["vesselId"]}}]

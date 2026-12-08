@@ -287,6 +287,7 @@ class ArcHost:
         per_user: dict[str, Callable[[ArcContext], Awaitable[Any]]] = {
             "/.cratis/users": self.users,
             "/.cratis/tenants": self.tenants,
+            "/.cratis/context": self.development_context,
         }
         if method != "GET" or (path not in catalogs and path not in per_user):
             return None
@@ -320,6 +321,20 @@ class ArcHost:
             for tenant in await invoke(provider, context) or []:
                 result.append(encode(tenant))
         return result
+
+    async def development_context(self, context: ArcContext) -> dict[str, Any]:
+        """How a development tool presents the selected tenant and user: the header that selects the tenant (``None``
+        when something else does), whether the headers carry the identity, and the headers to send."""
+        tenancy = self.arc.options.tenancy
+        return {
+            "tenantHeader": tenancy.header if tenancy.resolver == "header" and tenancy.header.strip() else None,
+            "replaceIdentityHeaders": self.arc.identity.replace_identity_headers,
+            "headers": [
+                {"name": header.name, "value": header.value, "description": header.description}
+                for header in self.arc.identity.headers
+                if header.name.strip()
+            ],
+        }
 
     async def me(self, request: Request) -> Response | None:
         if self.arc.identity_provider is None:

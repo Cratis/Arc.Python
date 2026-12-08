@@ -169,6 +169,31 @@ arc.development_tenants([DevelopmentTenant(id="acme", name="Acme")])
 
 Each also takes a function returning the list, which may ask for services. Listing users is not authentication: Lens signs in as a user by sending the forwarded identity headers, so it works only where those are trusted. Both routes are discovery routes; see [Introspection and Lens](introspection.md).
 
+## Development context
+
+`GET /.cratis/context` tells a tool such as Lens how to present the selected tenant and user, so the tool needs no knowledge of
+your setup:
+
+```json
+{"tenantHeader": "x-cratis-tenant-id", "replaceIdentityHeaders": false,
+ "headers": [{"name": "x-client-id", "value": "{user.id}", "description": "The subject the gateway authenticated"}]}
+```
+
+- `tenantHeader` is `TenancyOptions.header` for the `"header"` resolver, and `null` for every other resolver, where a tool
+  cannot select a tenant by a header.
+- `arc.development_header(name, value, description)` adds a header. A value may use variables the tool fills from the
+  selected user and tenant (`{user.id}`, `{user.name}`, `{user.roles}`, `{user.claims.<type>}`, `{tenant.id}`, ...); a header
+  it cannot fill is left out, and the developer can override each value in the tool.
+- `arc.development_identity_headers()` says the headers carry the identity, so the tool does not send the Microsoft
+  `x-ms-client-principal*` ones: use it when your authentication reads other headers.
+
+```python
+arc.development_header("x-client-id", "{user.id}", "The subject the gateway authenticated")
+arc.development_header("x-org-id", "{user.claims.org_id}")
+```
+
+The route is a discovery route, and every Arc implementation serves the same contract.
+
 ## Related
 
 - [Tenancy](tenancy.md): resolving a tenant is not authorizing membership.
