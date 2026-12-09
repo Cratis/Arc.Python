@@ -6,6 +6,10 @@
 Handlers run in order; the first that recognizes the request decides. *Authenticated* supplies the principal and
 stops the chain; *failed* is terminal and surfaces as a generic 401; *anonymous* lets later handlers try.
 
+Handlers do not combine: one decides who the caller is. What the application adds to that caller (the roles it keeps
+in its own store, claims derived from others) is a :class:`ClaimsTransformation` or a :class:`RolesProvider`, which
+run after a handler authenticated the request.
+
 :class:`ForwardedIdentityHandler` reads the ``x-ms-client-principal`` headers that Azure Container Apps, Azure App
 Service and Cratis Lens send. Unsigned forwarded headers authenticate nothing unless the application opts in
 (``ArcOptions.trust_forwarded_identity_headers``), and only behind ingress that strips them from clients.
@@ -16,14 +20,18 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Mapping
-from dataclasses import dataclass
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
 
 from .context import ANONYMOUS, Claim, Principal
 
 __all__ = [
     "AuthenticationHandler",
+    "AuthenticationRefused",
+    "ClaimsTransformation",
+    "RolesProvider",
     "AuthenticationRequest",
     "AuthenticationResult",
     "ForwardedIdentityHandler",
@@ -130,10 +138,95 @@ class ForwardedIdentityHandler:
         return AuthenticationResult.authenticated(principal)
 
 
-async def authenticate(handlers: list[AuthenticationHandler], request: AuthenticationRequest) -> AuthenticationResult:
-    """Run the handler chain."""
+class AuthenticationRefused(Exception):
+    """Raised by a :class:`ClaimsTransformation` or :class:`RolesProvider` that cannot complete the principal.
+
+    The request is refused as not authenticated (401) and ``reason`` is logged, never sent to the caller, so a caller
+    never continues with fewer roles than they have. Any other exception is a server failure (500).
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ClaimsTransformation(Protocol):
+    """Enriches the authenticated principal before anything uses it.
+
+    A handler says who the caller is; a claims transformation is what the application adds on top of that, whichever
+    handler authenticated the caller: the roles it keeps in its own store, a tenant, a claim derived from another. It
+    is the counterpart of ASP.NET Core's ``IClaimsTransformation`` and of the claims transformation of Arc for .NET,
+    TypeScript, Go, Kotlin and Elixir.
+
+    Transformations run once per request after a handler authenticated the caller, in order, each receiving what the
+    one before returned. They never run for an anonymous caller or after a failed authentication. A principal that is
+    not authenticated is refused like :class:`AuthenticationRefused`. Nothing a transformation returns is cached; the
+    source it reads decides how fresh its answer is.
+    """
+
+    async def transform(self, principal: Principal, request: AuthenticationRequest) -> Principal: ...
+
+
+class RolesProvider(Protocol):
+    """Supplies the roles of an authenticated principal from the application's own source.
+
+    The credential says who the caller is and may carry roles of its own. The roles an application actually grants
+    are its own business: a membership, an access projection, a directory. A roles provider returns them, and Arc
+    **adds** them to the roles the principal already has, without duplicates. Nothing the credential said is removed.
+
+    A roles provider is a claims transformation that only adds roles, so it runs at the same moments. Providers run in
+    order, after the transformations, each seeing the roles the ones before added. Raise
+    :class:`AuthenticationRefused` when the roles cannot be determined.
+    """
+
+    async def roles(self, principal: Principal, request: AuthenticationRequest) -> Sequence[str]: ...
+
+
+_logger = logging.getLogger("cratis_arc.authentication")
+
+
+async def authenticate(
+    handlers: list[AuthenticationHandler],
+    request: AuthenticationRequest,
+    *,
+    transformations: Sequence[ClaimsTransformation] = (),
+    roles_providers: Sequence[RolesProvider] = (),
+    report: Callable[[str], None] | None = None,
+) -> AuthenticationResult:
+    """Run the handler chain, then the claims transformations and the roles providers on the principal it built.
+
+    ``report`` is told why a step refused the request; by default the reason is logged.
+    """
     for handler in handlers:
         result = await handler.authenticate(request)
-        if result.outcome in ("authenticated", "failed"):
+        if result.outcome == "failed":
             return result
+        if result.outcome == "authenticated":
+            if not transformations and not roles_providers:
+                return result
+            return await _enrich(result, request, transformations, roles_providers, report or _logger.warning)
     return AuthenticationResult.anonymous()
+
+
+async def _enrich(
+    result: AuthenticationResult,
+    request: AuthenticationRequest,
+    transformations: Sequence[ClaimsTransformation],
+    roles_providers: Sequence[RolesProvider],
+    report: Callable[[str], None],
+) -> AuthenticationResult:
+    principal = result.principal
+    try:
+        for transformation in transformations:
+            principal = await transformation.transform(principal, request)
+            if not isinstance(principal, Principal) or not principal.is_authenticated:
+                raise AuthenticationRefused("claims transformation returned a principal that is not authenticated")
+        for provider in roles_providers:
+            granted = await provider.roles(principal, request)
+            if isinstance(granted, str) or any(not isinstance(role, str) for role in granted):
+                raise AuthenticationRefused("roles provider returned roles that are not strings")
+            principal = replace(principal, roles=tuple(dict.fromkeys((*principal.roles, *granted))))
+    except AuthenticationRefused as refused:
+        report(refused.reason or "a claims transformation or roles provider could not complete the principal")
+        return AuthenticationResult.failed(refused.reason)
+    return AuthenticationResult.authenticated(principal)

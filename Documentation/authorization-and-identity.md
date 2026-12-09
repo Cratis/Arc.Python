@@ -48,6 +48,53 @@ arc.add_authentication_handler(
 
 These headers are unsigned, so anyone can send them. Arc trusts them only when `ArcOptions.trust_forwarded_identity_headers` is true, which is the default in Development only. Turn it on in production only behind ingress that strips the headers from client requests. When it is on, Arc adds the handler after yours.
 
+### Add what the application knows
+
+Handlers do not combine: the first one that recognizes the request decides who the caller is. The roles your application grants usually come from its own store, not from the credential, so they are added afterwards, whichever handler authenticated the caller. Both steps run once per request, never for an anonymous caller.
+
+A roles provider returns role names. They are added to the roles the principal already has, without duplicates, so nothing the credential carried is removed.
+
+```python
+from cratis_arc import AuthenticationRefused, Principal
+
+
+class RolesFromMembership:
+    async def roles(self, principal: Principal, request: AuthenticationRequest) -> list[str]:
+        roles = await memberships.roles_of(principal.id)
+        if roles is None:
+            raise AuthenticationRefused("membership store unavailable")
+        return roles
+
+
+arc.add_roles_provider(RolesFromMembership())
+```
+
+A claims transformation returns the whole principal, for anything that is more than roles. It is the counterpart of ASP.NET Core's `IClaimsTransformation`.
+
+```python
+from dataclasses import replace
+
+from cratis_arc import Claim
+
+
+class WithDepartment:
+    async def transform(self, principal: Principal, request: AuthenticationRequest) -> Principal:
+        department = await directory.department_of(principal.id)
+        return replace(principal, claims=(*principal.claims, Claim("department", department)))
+
+
+arc.add_claims_transformation(WithDepartment())
+```
+
+| Step | Runs | Receives |
+| --- | --- | --- |
+| `add_claims_transformation` | first, in registration order | the principal the handler built, then what the one before returned |
+| `add_roles_provider` | after the transformations, in order | the principal with the roles the providers before added |
+
+`/.cratis/me`, role requirements and policies all read the result, for HTTP requests and WebSocket handshakes alike.
+
+Raise `AuthenticationRefused(reason)` when a step cannot complete the principal. The request is refused as not authenticated (401) and the reason is logged, never sent to the caller, so a caller never continues with fewer roles than they have. A principal that is not authenticated, or roles that are not strings, are refused the same way. Any other exception is a server failure (500). Arc caches nothing a step returns; read from a source that is cheap to ask and let it decide how fresh its answer is.
+
 ## Authorization
 
 Declare who may run a command, or a read model's queries, on the decorator or with stacked decorators:
