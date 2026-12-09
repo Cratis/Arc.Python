@@ -9,9 +9,12 @@ from .application import Arc, ArcExtension, ArcOptions
 from .artifacts import allow_anonymous, authorize, command, observable_query, query, read_model, roles
 from .authentication import (
     AuthenticationHandler,
+    AuthenticationRefused,
     AuthenticationRequest,
     AuthenticationResult,
+    ClaimsTransformation,
     ForwardedIdentityHandler,
+    RolesProvider,
 )
 from .concepts import concept, is_concept
 from .context import DEFAULT_TENANT, ArcContext, Claim, Principal, QueryContext, current_context
@@ -53,8 +56,10 @@ __all__ = [
     "ArcExtension",
     "ArcOptions",
     "AuthenticationHandler",
+    "AuthenticationRefused",
     "AuthenticationRequest",
     "AuthenticationResult",
+    "ClaimsTransformation",
     "Claim",
     "CommandContext",
     "CommandResult",
@@ -62,6 +67,7 @@ __all__ = [
     "DevelopmentTenant",
     "DevelopmentUser",
     "ForwardedIdentityHandler",
+    "RolesProvider",
     "GateOutcome",
     "IdentityContext",
     "IdentityDetails",

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from .artifacts import AuthorizationOptions, registered_commands, registered_queries, registered_read_models
-from .authentication import AuthenticationHandler, ForwardedIdentityHandler
+from .authentication import AuthenticationHandler, ClaimsTransformation, ForwardedIdentityHandler, RolesProvider
 from .authorization import AuthorizationDecision, AuthorizationSettings, NamespaceAuthorization, authorize_operation
 from .context import ArcContext, Principal, QueryContext
 from .descriptors import (
@@ -157,6 +157,8 @@ class Arc:
         self.options = options or ArcOptions()
         self.services = Services()
         self.authentication_handlers: list[AuthenticationHandler] = []
+        self.claims_transformations: list[ClaimsTransformation] = []
+        self.roles_providers: list[RolesProvider] = []
         self.authorization = AuthorizationSettings(
             require_authentication_by_default=self.options.require_authentication_by_default
         )
@@ -195,6 +197,16 @@ class Arc:
 
     def add_authentication_handler(self, handler: AuthenticationHandler) -> Arc:
         self.authentication_handlers.append(handler)
+        return self
+
+    def add_claims_transformation(self, transformation: ClaimsTransformation) -> Arc:
+        """Enrich the authenticated principal, whichever handler authenticated it. Runs in registration order."""
+        self.claims_transformations.append(transformation)
+        return self
+
+    def add_roles_provider(self, provider: RolesProvider) -> Arc:
+        """Add roles from the application's own source to the principal's, after the claims transformations."""
+        self.roles_providers.append(provider)
         return self
 
     def add_response_handler(self, handler: ResponseValueHandler) -> Arc:

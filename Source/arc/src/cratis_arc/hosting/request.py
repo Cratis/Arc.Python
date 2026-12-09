@@ -67,6 +67,8 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
             path=connection.url.path,
             method=connection.scope.get("method", "GET"),
         ),
+        transformations=arc.claims_transformations,
+        roles_providers=arc.roles_providers,
     )
     if result.outcome == "failed":
         return AuthenticationFailed(correlation_id)
