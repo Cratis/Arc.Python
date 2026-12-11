@@ -5,8 +5,8 @@ description: Use Cratis Chronicle with Arc for Python so commands append the eve
 
 `cratis-arc-chronicle` puts Arc for Python on [Cratis Chronicle](/chronicle/): commands append the events they return to
 the event log, read the read models Chronicle builds, and tenants map to Chronicle namespaces. It is built on the
-experimental [Chronicle for Python](https://github.com/Cratis/Chronicle.Python) client, `cratis-chronicle`, and is a
-preview: the [limits](#limits) below matter before you build on it.
+[Chronicle for Python](https://github.com/Cratis/Chronicle.Python) client, `cratis-chronicle`. The [limits](#limits) below
+matter before you build on it.
 
 Neither package is on PyPI yet.
 
@@ -147,7 +147,7 @@ The client connects in the application's startup. When you mount Arc into anothe
   Observe a [MongoDB](mongodb.md) collection that Chronicle projects into instead.
 - Events for different event sources in one command are separate appends, not one transaction.
 - Reactors, reducers and projections do not run against `FakeEventStores`.
-- The Chronicle for Python client is experimental and installed from a pinned commit.
+- The Chronicle for Python client is installed from a pinned commit.
 
 See [Limits and gaps](limits-and-gaps.md) for the whole list.
 

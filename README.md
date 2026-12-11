@@ -10,8 +10,7 @@ models in MongoDB, and records events in [Cratis Chronicle](https://github.com/C
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Discord](https://img.shields.io/discord/1182595891576717413?label=Discord&logo=discord&color=7289da)](https://discord.gg/kt4AMpV8WV)
 
-> **Source preview.** The packages are built and tested here and install from GitHub; they are not on PyPI yet. The
-> API may still change. [Limits and gaps](Documentation/limits-and-gaps.md) lists what is not at parity with Arc on .NET.
+> The packages are built and tested here and install from GitHub; they are not on PyPI yet. [Limits and gaps](Documentation/limits-and-gaps.md) lists what is not at parity with Arc on .NET.
 
 ## Overview
 

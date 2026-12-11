@@ -1,7 +1,7 @@
 <!-- Copyright (c) Cratis. All rights reserved. Licensed under the MIT license. See LICENSE file in the project root for full license information. -->
 # Library: an event-sourced Arc application on Chronicle
 
-Authors and books of a lending library. Commands append events to [Chronicle](https://github.com/Cratis/Chronicle) through `cratis-arc-chronicle`; a unique constraint keeps author names unique; projections and a reducer build read models; the librarian role guards registration; a **Plus** audience gates borrowing through Arc availability; and live lists update in a React app on Cratis Components and generated proxies. The Chronicle integration of Arc for Python is experimental.
+Authors and books of a lending library. Commands append events to [Chronicle](https://github.com/Cratis/Chronicle) through `cratis-arc-chronicle`; a unique constraint keeps author names unique; projections and a reducer build read models; the librarian role guards registration; a **Plus** audience gates borrowing through Arc availability; and live lists update in a React app on Cratis Components and generated proxies.
 
 ## Run it
 
