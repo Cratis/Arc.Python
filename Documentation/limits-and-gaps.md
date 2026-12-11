@@ -8,7 +8,7 @@ Arc for Python implements the language-neutral [Arc HTTP contract](/arc/http-con
 ## Distribution
 
 - The packages are not on PyPI. Install them from the Git repository; see [Get started](get-started.md#install).
-- The Chronicle integration depends on the experimental Chronicle for Python client, installed from a pinned commit.
+- The Chronicle integration depends on the Chronicle for Python client, installed from a pinned commit.
 
 ## Not available
 

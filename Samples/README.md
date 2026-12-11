@@ -8,7 +8,7 @@ Requirements: Python 3.11+ with `cratis-arc[server]`, `cratis-arc-mongodb` and `
 | Sample | What it shows | Start | Port |
 | --- | --- | --- | --- |
 | [`Tasks`](Tasks) | The smallest Arc app: a model-bound command with a validator, snapshot and observable queries, paging and sorting, a concept argument; no database, no Docker | `./run.sh` | 8001 |
-| [`Library`](Library) | An event-sourced app on Chronicle: commands appending events, a unique constraint, projections and a reducer, role authorization, a Plus audience gating borrowing (availability), live lists, a React app on Cratis Components (experimental Chronicle integration) | `./run.sh` or `./run.sh dev` | 8000 / 5173 |
+| [`Library`](Library) | An event-sourced app on Chronicle: commands appending events, a unique constraint, projections and a reducer, role authorization, a Plus audience gating borrowing (availability), live lists, a React app on Cratis Components | `./run.sh` or `./run.sh dev` | 8000 / 5173 |
 | [`Showcase`](Showcase) | The .NET and Elixir showcases ported: ticker, live feed, query showcase, conditional queries, authentication and identity details, cross-cutting authorization, observable collections (int and Guid ids), change stream, MongoDB with tenancy; WebSocket and SSE hubs, delta transfer mode | `./run.sh` or `./run.sh dev` | 8002 / 5174 |
 
 In Development every sample serves the `/.cratis` discovery endpoints (`commands`, `queries`, `structure`, `users`, `tenants`, `me`, the identity details schema and the `event-model` explorer) with development users and tenants, so [Lens](https://github.com/Cratis/Lens) can sign in as them.

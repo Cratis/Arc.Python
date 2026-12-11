@@ -69,7 +69,7 @@ class RegisterAuthor(BaseModel):
 - **Optional integrations.** Tenant-aware MongoDB with change-stream observable queries, and Chronicle, where commands append the events they return.
 - **Testing in process.** `Scenario` runs commands and queries through the real pipelines without HTTP.
 
-Arc for Python is a source preview: the packages install from GitHub, not PyPI, and the API may still change. [Limits and gaps](limits-and-gaps.md) lists what is not at parity with Arc on .NET.
+Arc for Python packages install from GitHub, not PyPI. [Limits and gaps](limits-and-gaps.md) lists what is not at parity with Arc on .NET.
 
 ## Packages
 

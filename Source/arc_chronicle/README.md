@@ -2,7 +2,7 @@
 
 Arc for Python on [Cratis Chronicle](https://github.com/Cratis/Chronicle): commands append the events they return to
 the event log, read the read models Chronicle builds, and tenants map to Chronicle namespaces. Built on the
-experimental [Chronicle for Python](https://github.com/Cratis/Chronicle.Python) client, `cratis-chronicle`.
+[Chronicle for Python](https://github.com/Cratis/Chronicle.Python) client, `cratis-chronicle`.
 
 Neither package is on PyPI yet.
 
