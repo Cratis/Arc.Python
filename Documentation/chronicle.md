@@ -138,6 +138,7 @@ Tests marked `chronicle` run against a kernel when `CHRONICLE_CONNECTION_STRING`
 | `namespace_for_tenant` | the tenant id; `Default` for the default tenant | `(tenant) -> namespace` |
 | `event_stores` | a client connected on startup | Event stores to use instead, such as `FakeEventStores` in tests |
 | `connect_timeout` | `30.0` | Seconds to wait for the kernel on startup |
+| `audit` | `True` | Append an event for every [audited action](rehearsals.md#auditing) to the event log of the tenant's production namespace, with the caller as the event source, on top of the application's audit |
 
 The client connects in the application's startup. When you mount Arc into another ASGI application, forward its lifespan; see [Hosting](hosting.md#mount-into-another-application).
 

@@ -65,6 +65,7 @@ class RegisterAuthor(BaseModel):
 - **Observable queries.** Return an `Observable` and Arc serves it as a snapshot, over Server-Sent Events, over a WebSocket, and through the multiplexed hubs with change sets.
 - **Identity and tenancy.** `/.cratis/me` with typed identity details, roles and policies, forwarded identity headers, development users for Lens, and tenant resolvers.
 - **Availability.** Audiences, blocks and suspension decide which parts of the application exist for the caller, with the same model as Arc on .NET.
+- **Rehearsals.** Stages inside the production deployment that an authorized caller selects per request, with their own configuration, availability preset and an audit trail.
 - **TypeScript proxies.** `cratis-arc proxies` generates typed commands and queries for React from your Python declarations.
 - **Optional integrations.** Tenant-aware MongoDB with change-stream observable queries, and Chronicle, where commands append the events they return.
 - **Testing in process.** `Scenario` runs commands and queries through the real pipelines without HTTP.

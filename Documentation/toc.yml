@@ -26,6 +26,8 @@
   href: chronicle.md
 - name: Availability
   href: availability.md
+- name: Rehearsals
+  href: rehearsals.md
 - name: Event model
   href: event-model.md
 - name: Proxy generation

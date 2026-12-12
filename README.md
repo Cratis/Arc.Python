@@ -164,7 +164,7 @@ proxies = "web/src/api"
 ```
 
 Set `CRATIS_ENVIRONMENT=Development` to turn on the discovery routes for Lens and the event model explorer without
-authentication, along with development identity and the availability development tools.
+authentication, along with development identity, and rehearsals and availability overrides sent by tools as headers.
 
 ## Documentation
 

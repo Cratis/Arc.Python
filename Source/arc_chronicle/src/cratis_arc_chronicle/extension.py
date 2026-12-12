@@ -25,6 +25,7 @@ from cratis_arc.services import UnresolvedDependencyError
 from cratis_chronicle import DEFAULT_NAMESPACE, Artifacts, ChronicleClient, ChronicleConnectionOptions, ChronicleError
 
 from .appending import EventsResponseHandler
+from .auditing import AUDIT_EVENT_TYPES, ChronicleAudit
 from .event_model import contributor
 from .resolution import resolve
 
@@ -66,11 +67,14 @@ def _within(module: str, packages: Sequence[str]) -> bool:
     return not packages or any(module == p or module.startswith(p + ".") for p in packages)
 
 
-def artifacts_of(packages: Sequence[str], services: Services | None = None, arc: Arc | None = None) -> Artifacts:
+def artifacts_of(
+    packages: Sequence[str], services: Services | None = None, arc: Arc | None = None, *, audit_events: bool = False
+) -> Artifacts:
     """The Chronicle artifacts declared in ``packages`` (every imported one when empty).
 
     Reactors, reducers, projections and constraints registered in ``arc.services`` are resolved from it, so they can
-    take services; any other is created without arguments.
+    take services; any other is created without arguments. ``audit_events`` adds the event types of the audited
+    actions (:mod:`cratis_arc_chronicle.auditing`).
     """
     everything = Artifacts.discover(*packages)
 
@@ -82,8 +86,11 @@ def artifacts_of(packages: Sequence[str], services: Services | None = None, arc:
             return services.resolve(cls, arc.context())
         return cls()
 
+    event_types = kept(everything.event_types)
+    if audit_events:
+        event_types += tuple(t for t in AUDIT_EVENT_TYPES.values() if t not in event_types)
     return Artifacts(
-        event_types=kept(everything.event_types),
+        event_types=event_types,
         reactors=kept(everything.reactors),
         reducers=kept(everything.reducers),
         projections=kept(everything.projections),
@@ -105,6 +112,8 @@ class Chronicle:
         event_stores: Use these event stores instead of connecting a client, for example
             :class:`~cratis_arc_chronicle.testing.FakeEventStores` in tests.
         connect_timeout: Seconds to wait for the kernel on startup.
+        audit: Append an event for every audited action (rehearsal selections, overrides use) to the event log of
+            the tenant's production namespace, on top of the application's audit.
     """
 
     def __init__(
@@ -116,6 +125,7 @@ class Chronicle:
         namespace_for_tenant: Callable[[str], str] | None = None,
         event_stores: EventStoreProvider | None = None,
         connect_timeout: float = 30.0,
+        audit: bool = True,
     ) -> None:
         self.connection_string = connection_string
         self.event_store = event_store
@@ -123,6 +133,7 @@ class Chronicle:
         self.namespace_for_tenant = namespace_for_tenant or default_namespace_for_tenant
         self.event_stores = event_stores
         self.connect_timeout = connect_timeout
+        self.audit = audit
         self.arc: Arc | None = None
 
     def configure(self, arc: Arc) -> None:
@@ -136,6 +147,8 @@ class Chronicle:
         add_contributor(arc, contributor(self.packages))
         arc.on_startup(self.start)
         arc.on_shutdown(self.stop)
+        if self.audit:
+            arc.use_audit(ChronicleAudit(arc.audit, self))
 
     @property
     def client(self) -> ChronicleClient | None:
@@ -150,7 +163,7 @@ class Chronicle:
             packages = self.packages if self.packages is not None else self.arc.packages
             client = ChronicleClient(
                 self.connection_string,
-                artifacts=artifacts_of(packages, self.arc.services, self.arc),
+                artifacts=artifacts_of(packages, self.arc.services, self.arc, audit_events=self.audit),
                 registrant=self.arc.name,
                 connect_timeout=self.connect_timeout,
             )

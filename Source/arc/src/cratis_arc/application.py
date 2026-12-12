@@ -10,11 +10,13 @@ import logging
 import os
 import pkgutil
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
 from .artifacts import AuthorizationOptions, registered_commands, registered_queries, registered_read_models
+from .auditing import Audit, LoggingAudit
 from .authentication import AuthenticationHandler, ClaimsTransformation, ForwardedIdentityHandler, RolesProvider
 from .authorization import AuthorizationDecision, AuthorizationSettings, NamespaceAuthorization, authorize_operation
 from .context import ArcContext, Principal, QueryContext
@@ -40,6 +42,9 @@ from .identity import (
 from .naming import DisplayStyle
 from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
 from .query_health import QueryHealthOptions
+from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
+from .rehearsals.model import Rehearsal, RehearsalContext, Rehearsals, RehearsalTrust
+from .rehearsals.switching import RolesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
 from .responses import ResponseValueHandler
 from .services import Services
 from .tenancy import TenancyOptions
@@ -52,6 +57,8 @@ __all__ = ["Arc", "ArcExtension", "ArcOptions"]
 logger = logging.getLogger("cratis_arc")
 
 Environment = Literal["Development", "Production"]
+
+T = TypeVar("T")
 
 
 def _environment_from_variables() -> str:
@@ -70,8 +77,9 @@ class ArcOptions:
         route_prefix: Prefix of conventional routes (``api``).
         segments_to_skip: Leading namespace segments left out of routes, proxy folders and the structure (``1``,
             the top-level package).
-        environment: ``Development`` turns on exception detail, anonymous discovery routes and the development tools
-            (availability overrides, event model explorer). Defaults to ``CRATIS_ENVIRONMENT``, then ``Production``.
+        environment: ``Development`` turns on exception detail, anonymous discovery routes, the event model explorer,
+            and rehearsals and availability overrides as sent in headers. Defaults to ``CRATIS_ENVIRONMENT``, then
+            ``Production``.
         introspection: ``"anonymous"``, ``"authenticated"``, or ``False`` to remove the discovery routes.
             ``None`` serves them anonymously in Development and to authenticated callers elsewhere.
         trust_forwarded_identity_headers: Authenticate from ``x-ms-client-principal`` headers (Azure, Lens). Only
@@ -85,6 +93,8 @@ class ArcOptions:
         event_model_strict: Make the event model's warnings (missing commands, events, read models) build errors.
         observable_keep_alive_ms: Keep-alive interval of the observable query hubs; ``0`` turns keep-alive off.
         query_health: Who may read ``/.cratis/queries/health``.
+        switching: What callers may switch: rehearsals, tenants and availability overrides. Everything is off by
+            default.
     """
 
     route_prefix: str = "api"
@@ -103,6 +113,7 @@ class ArcOptions:
     event_model: bool | None = None
     metadata_directory: str | None = None
     event_model_strict: bool = False
+    switching: SwitchingOptions = field(default_factory=SwitchingOptions)
 
     @property
     def is_development(self) -> bool:
@@ -178,6 +189,11 @@ class Arc:
         self.http_routes: list[Any] = []
         self.websocket_routes: list[Any] = []
         self.built_in_read_models: list[tuple[type, tuple[Any, ...]]] = []
+        self.rehearsals = Rehearsals()
+        self.audit: Audit = LoggingAudit()
+        self.configuration = RehearsalConfiguration()
+        self.per_rehearsal_services: dict[Any, PerRehearsal[Any]] = {}
+        self._switching_policy: SwitchingPolicy | None = None
         self._built = False
         from .event_model.hosting import install as install_event_model
 
@@ -275,6 +291,115 @@ class Arc:
         """
         self.built_in_read_models.append((read_model, tuple(queries)))
         return self
+
+    # -- rehearsals ---------------------------------------------------------------------------------------------
+
+    def with_rehearsal(
+        self, name: str, *, description: str = "", grants: Iterable[str] = (), suspends: Iterable[str] = ()
+    ) -> Arc:
+        """Declare a rehearsal: a stage inside the production deployment a caller may select per request.
+
+        Args:
+            name: A letter, then up to 31 letters, digits or dashes; unique without regard to case; not
+                ``Production`` or ``Main``.
+            description: What the rehearsal is for, shown by tooling.
+            grants: Audiences every caller holds while in the rehearsal.
+            suspends: Module, feature or slice paths suspended in the rehearsal; never overridable.
+
+        Raises:
+            InvalidRehearsalName: The name is not valid or is reserved.
+            DuplicateRehearsal: A rehearsal with the same name is declared.
+        """
+        self.rehearsals.add(Rehearsal.declare(name, description=description, grants=grants, suspends=suspends))
+        return self
+
+    @property
+    def switching_policy(self) -> SwitchingPolicy:
+        """The switching policy: the one set with :meth:`use_switching_policy`, else the roles in
+        ``options.switching``."""
+        return self._switching_policy or RolesSwitchingPolicy(self.options.switching)
+
+    def use_switching_policy(self, policy: SwitchingPolicy) -> Arc:
+        """Decide who may select a rehearsal and how far a caller may override availability. The application lock,
+        ``options.switching.allow_rehearsal_switching``, is checked before the policy is asked."""
+        self._switching_policy = policy
+        return self
+
+    def use_audit(self, audit: Audit) -> Arc:
+        """Record audited actions with ``audit`` instead of the logging default."""
+        self.audit = audit
+        return self
+
+    def use_configuration(self, configuration: RehearsalConfiguration | Mapping[str, Any]) -> Arc:
+        """The configuration rehearsal-scoped options and services are created from, with rehearsal values at
+        ``rehearsals:<Name>:<key>`` falling back to production's."""
+        self.configuration = (
+            configuration
+            if isinstance(configuration, RehearsalConfiguration)
+            else RehearsalConfiguration(configuration)
+        )
+        return self
+
+    def add_per_rehearsal(
+        self, service: type[T], section: str, factory: Callable[[dict[str, Any]], T]
+    ) -> PerRehearsal[T]:
+        """Keep one instance of ``service`` per rehearsal, created once by ``factory`` from ``section`` as that
+        rehearsal sees it. A handler asking for ``service`` gets the instance of the rehearsal it runs in; one asking
+        for ``PerRehearsal[service]`` gets every instance. Instances with ``close``/``aclose`` are closed on shutdown.
+        """
+        per_rehearsal = PerRehearsal(self, service, section, factory)
+        if not self.per_rehearsal_services:
+            self.startup.append(self._report_rehearsal_configuration)
+            self.shutdown.append(self._close_per_rehearsal)
+        self.per_rehearsal_services[service] = per_rehearsal
+        return per_rehearsal
+
+    def add_rehearsal_options(
+        self,
+        options_type: type[T],
+        section: str,
+        bind: Callable[[dict[str, Any]], T] | None = None,
+    ) -> PerRehearsal[T]:
+        """Bind ``section`` to ``options_type`` (a Pydantic model, a dataclass or a class taking keyword arguments)
+        for production and every rehearsal. A handler asking for ``options_type`` gets the options of the rehearsal
+        it runs in."""
+        factory = bind or (lambda values: bind_options(options_type, values))
+        return self.add_per_rehearsal(options_type, section, factory)
+
+    def per_rehearsal(self, service: type[T]) -> PerRehearsal[T]:
+        """The instances of a service registered with :meth:`add_per_rehearsal` or :meth:`add_rehearsal_options`."""
+        return self.per_rehearsal_services[service]
+
+    @contextmanager
+    def enter_rehearsal(self, name: str | None) -> Iterator[RehearsalContext]:
+        """Run the block in the rehearsal ``name`` (production for ``None``): work outside requests, such as a
+        reactor handling an event of a rehearsal. Raises ``KeyError`` for a rehearsal that is not declared."""
+        from .rehearsals.resolution import enter
+
+        with enter(self._rehearsal_context(name, RehearsalTrust.SCOPE)) as context:
+            yield context
+
+    def _rehearsal_context(self, name: str | None, trust: RehearsalTrust) -> RehearsalContext:
+        if name is None:
+            return RehearsalContext()
+        rehearsal = self.rehearsals.get(name)
+        if rehearsal is None:
+            raise KeyError(f"No rehearsal '{name}' is declared")
+        return RehearsalContext(rehearsal, trust=trust)
+
+    def _report_rehearsal_configuration(self) -> None:
+        for service, per_rehearsal in self.per_rehearsal_services.items():
+            for name in per_rehearsal.missing():
+                logger.info(
+                    "%s has no '%s' configuration of its own in the rehearsal '%s' and uses production's",
+                    getattr(service, "__qualname__", service),
+                    per_rehearsal.section,
+                    name,
+                )
+
+    async def _close_per_rehearsal(self) -> None:
+        for per_rehearsal in self.per_rehearsal_services.values():
+            await per_rehearsal.close()
 
     def on_startup(self, callback: Callable[[], Any]) -> Arc:
         self.startup.append(callback)
@@ -378,8 +503,12 @@ class Arc:
         correlation_id: uuid.UUID | None = None,
         query: QueryContext | None = None,
         headers: dict[str, str] | None = None,
+        rehearsal: str | RehearsalContext | None = None,
     ) -> ArcContext:
-        """A context for running commands and queries in process (tests, jobs, background work)."""
+        """A context for running commands and queries in process (tests, jobs, background work).
+
+        ``rehearsal`` runs it in a declared rehearsal, by name, or in a :class:`RehearsalContext` with overrides.
+        """
         self.build()
         context = ArcContext(arc=self)
         if principal is not None:
@@ -392,6 +521,10 @@ class Arc:
             context.query = query
         if headers is not None:
             context.headers = headers
+        if isinstance(rehearsal, RehearsalContext):
+            context.rehearsal = rehearsal
+        elif rehearsal is not None:
+            context.rehearsal = self._rehearsal_context(rehearsal, RehearsalTrust.SCOPE)
         return context
 
     async def execute(self, command: Any, context: ArcContext | None = None) -> Any:

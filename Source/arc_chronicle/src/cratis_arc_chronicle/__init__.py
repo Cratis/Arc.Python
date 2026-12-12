@@ -14,6 +14,7 @@ from importlib.metadata import PackageNotFoundError, version
 from cratis_arc.responses import register_handled_type
 
 from .appending import COMMAND_CAUSATION, EventsResponseHandler, ForEventSource, event_source_id_for, is_appendable
+from .auditing import ChronicleAudit
 from .event_model import event_model_contribution
 from .extension import Chronicle, ClientEventStores, EventStoreProvider, artifacts_of, default_namespace_for_tenant
 from .resolution import ReadModelInstanceNotFoundError, is_chronicle_read_model
@@ -29,6 +30,7 @@ except PackageNotFoundError:  # pragma: no cover
 __all__ = [
     "COMMAND_CAUSATION",
     "Chronicle",
+    "ChronicleAudit",
     "ClientEventStores",
     "EventStoreProvider",
     "EventsResponseHandler",

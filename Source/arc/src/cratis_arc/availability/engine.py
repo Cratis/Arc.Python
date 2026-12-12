@@ -31,6 +31,7 @@ __all__ = [
     "covers",
     "decide",
     "part_path",
+    "suspended_by",
 ]
 
 
@@ -132,13 +133,19 @@ class Environment:
     suspended: Sequence[str] = ()
 
 
+def suspended_by(part: Part, suspended: Sequence[str]) -> bool:
+    """Whether one of the suspended paths covers the part, or the read model that owns it."""
+    return any(
+        covers(path, part.path, part.name)
+        or (part.owner is not None and covers(path, part.owner_path or "", part.owner))
+        for path in suspended
+    )
+
+
 async def decide(part: Part, environment: Environment) -> Decision:
     """Decide a part: a suspension first, before any gate; then every gate down the path must hold."""
-    for path in environment.suspended:
-        if covers(path, part.path, part.name) or (
-            part.owner is not None and covers(path, part.owner_path or "", part.owner)
-        ):
-            return Decision(DecisionKind.SUSPENDED)
+    if suspended_by(part, environment.suspended):
+        return Decision(DecisionKind.SUSPENDED)
     outcome, causes = await _Evaluation(environment).all(part.gates, ())
     kind = {
         Outcome.AVAILABLE: DecisionKind.AVAILABLE,

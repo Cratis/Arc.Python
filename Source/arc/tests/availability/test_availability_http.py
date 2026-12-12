@@ -4,7 +4,6 @@
 import asyncio
 import base64
 import json
-from collections.abc import Callable
 
 import pytest
 from cratis_arc import Arc, ArcOptions
@@ -16,6 +15,8 @@ from cratis_arc.availability import (
     decode,
 )
 from cratis_arc.availability.manifest import decide
+from cratis_arc.availability.overrides import OverrideManifest, encode_overrides
+from cratis_arc.rehearsals import AVAILABILITY_OVERRIDES_HEADER, REHEARSAL_HEADER, SwitchingOptions
 from starlette.testclient import TestClient
 
 from .fleet.vessels import listing
@@ -43,10 +44,20 @@ class FailingSource:
 
 
 def make(
-    memory: InMemoryAvailability | None = None, *, environment: str = "Development", **extension: object
+    memory: InMemoryAvailability | None = None,
+    *,
+    environment: str = "Development",
+    trust: bool | None = None,
+    switching: SwitchingOptions | None = None,
+    **extension: object,
 ) -> tuple[Arc, AvailabilityExtension]:
     memory = memory or InMemoryAvailability()
-    options = ArcOptions(environment=environment, segments_to_skip=2)
+    options = ArcOptions(
+        environment=environment,
+        segments_to_skip=2,
+        trust_forwarded_identity_headers=trust,
+        switching=switching or SwitchingOptions(),
+    )
     availability = AvailabilityExtension(
         definition=definition(),
         audience_source=extension.pop("audience_source", memory),  # type: ignore[arg-type]
@@ -65,6 +76,14 @@ def memory() -> InMemoryAvailability:
 @pytest.fixture
 def client(memory: InMemoryAvailability) -> TestClient:
     return TestClient(make(memory)[0].asgi())
+
+
+def overrides_for(arc: Arc, **switches: str) -> dict[str, str]:
+    """The overrides header against the application's own manifest, read without a request."""
+    manifest = arc.features["availability"].override_manifest
+    entries = {key.replace("__", "/").replace("_", ":", 1): value for key, value in switches.items()}
+    assert set(entries) <= set(manifest.entries)
+    return {AVAILABILITY_OVERRIDES_HEADER: encode_overrides(manifest, entries)}
 
 
 def principal(user: str) -> dict[str, str]:
@@ -182,31 +201,49 @@ async def test_availability_emits_again_when_sources_change(memory: InMemoryAvai
     await iterator.aclose()  # type: ignore[attr-defined]
 
 
-def overrides(client: TestClient, **body: list[str]) -> dict:
-    response = client.post("/.cratis/availability/overrides", json=body)
-    assert response.status_code == 200
-    return response.json()
+def overrides(client: TestClient, **switches: str) -> dict[str, str]:
+    """The header that switches entries (``audience_Plus="on"``, ``part_Fleet__Billing="off"``) for one request."""
+    model = client.get("/.cratis/availability/model").json()
+    manifest = OverrideManifest(tuple(model["entries"]), model["manifestVersion"])
+    entries = {key.replace("__", "/").replace("_", ":", 1): value for key, value in switches.items()}
+    assert set(entries) <= set(manifest.entries)
+    return {AVAILABILITY_OVERRIDES_HEADER: encode_overrides(manifest, entries)}  # type: ignore[arg-type]
 
 
-def test_overrides_switch_paths_and_audiences(client: TestClient, memory: InMemoryAvailability) -> None:
-    applied = overrides(client, enabledAudiences=["Plus", " Plus ", ""], disabledPaths=["Fleet/Billing"])
-    assert applied == {
-        "enabledAudiences": ["Plus"],
-        "disabledAudiences": [],
-        "enabledPaths": [],
-        "disabledPaths": ["Fleet/Billing"],
-    }
-    assert client.post(DOCK, json={"vesselId": "v1"}).status_code == 200
-    memory.grant("Admin")
-    assert client.post(PAY, json={"amount": 1}).status_code == 403
-
-    overrides(client, enabledPaths=["Fleet/Vessels/Dock", "Fleet"], disabledPaths=["Fleet/Vessels/Dock"])
+def test_overrides_switch_paths_and_audiences_for_one_request(client: TestClient, memory: InMemoryAvailability) -> None:
+    switched = overrides(client, audience_Plus="on", part_Fleet__Billing="off")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=switched).status_code == 200
     assert client.post(DOCK, json={"vesselId": "v1"}).status_code == 403
+    memory.grant("Admin")
+    assert client.post(PAY, json={"amount": 1}, headers=switched).status_code == 403
     assert client.post(PAY, json={"amount": 1}).status_code == 200
 
-    overrides(client, enabledAudiences=["Plus"], disabledAudiences=["Plus"])
-    assert client.post(DOCK, json={"vesselId": "v1"}).status_code == 403
-    assert client.post("/.cratis/availability/overrides", content=b"[1]").status_code == 400
+    memory.withdraw("Admin")
+    switched = overrides(client, part_Fleet="on", part_Fleet__Vessels__Dock="off")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=switched).status_code == 403
+    assert client.post(PAY, json={"amount": 1}, headers=switched).status_code == 200
+
+    switched = overrides(client, audience_Plus="off")
+    memory.grant("Plus")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=switched).status_code == 403
+
+
+def test_suspensions_are_never_overridden(client: TestClient, memory: InMemoryAvailability) -> None:
+    memory.suspend("Fleet/Vessels")
+    switched = overrides(client, audience_Plus="on", part_Fleet__Vessels="on")
+    body = client.post(DOCK, json={"vesselId": "v1"}, headers=switched).json()
+    assert body["authorizationFailureReason"] == "Suspended"
+
+
+def test_overrides_that_cannot_be_decoded_are_dropped(client: TestClient, memory: InMemoryAvailability) -> None:
+    memory.grant("Plus")
+    for value in ("v1.0123456789abcdef.AQ", "v2.x.y", "nonsense", "v1.69cd5d8b63aa83f5.!!"):
+        response = client.post(DOCK, json={"vesselId": "v1"}, headers={AVAILABILITY_OVERRIDES_HEADER: value})
+        assert response.status_code == 200
+    reserved = overrides(client, audience_Admin="on")[AVAILABILITY_OVERRIDES_HEADER][:-2] + "Aw"
+    assert (
+        client.post(DOCK, json={"vesselId": "v1"}, headers={AVAILABILITY_OVERRIDES_HEADER: reserved}).status_code == 200
+    )
 
 
 def test_model(client: TestClient) -> None:
@@ -215,18 +252,104 @@ def test_model(client: TestClient) -> None:
     assert [a["name"] for a in model["audiences"]] == ["Admin", "Plus", "Preview"]
     assert model["blocks"] == [{"name": "Paid", "description": "Sold with Plus", "source": "", "alternatives": []}]
     assert model["gates"] == [] and model["personas"] == []
+    assert model["entries"] == [
+        "audience:Admin",
+        "audience:Plus",
+        "audience:Preview",
+        "part:Fleet",
+        "part:Fleet/Billing",
+        "part:Fleet/Billing/Pay",
+        "part:Fleet/Vessels",
+        "part:Fleet/Vessels/Dock",
+        "part:Fleet/Vessels/Listing",
+    ]
+    assert (
+        model["manifestVersion"]
+        == OverrideManifest.of(["Admin", "Plus", "Preview"], [e[5:] for e in model["entries"][3:]]).version
+    )
 
 
-@pytest.mark.parametrize(
-    "call",
-    [lambda c: c.get("/.cratis/availability/model"), lambda c: c.post("/.cratis/availability/overrides", json={})],
-)
-def test_development_tools_are_not_served_in_production(call: Callable[[TestClient], object]) -> None:
-    arc, extension = make(environment="Production")
-    response = call(TestClient(arc.asgi()))
-    assert response.status_code == 404  # type: ignore[attr-defined]
-    with pytest.raises(RuntimeError):
-        extension.apply_overrides({"disabledPaths": ["Fleet"]})
+def test_model_reports_the_overrides_of_the_request(client: TestClient) -> None:
+    switched = overrides(client, audience_Plus="on", part_Fleet__Billing="off")
+    model = client.get("/.cratis/availability/model", headers=switched).json()
+    assert model["overrides"] == {
+        "enabledAudiences": ["Plus"],
+        "disabledAudiences": [],
+        "enabledPaths": [],
+        "disabledPaths": ["Fleet/Billing"],
+    }
+
+
+def test_model_is_a_discovery_route_outside_development() -> None:
+    arc, _ = make(environment="Production", trust=True)
+    client = TestClient(arc.asgi())
+    assert client.get("/.cratis/availability/model").status_code == 401
+    assert client.get("/.cratis/availability/model", headers=principal("alice")).status_code == 200
+
+
+def test_the_host_wide_overrides_post_is_gone(client: TestClient) -> None:
+    assert client.post("/.cratis/availability/overrides", json={"disabledPaths": ["Fleet"]}).status_code == 404
+
+
+def test_overrides_are_dropped_outside_development_without_a_permission(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True)
+    client = TestClient(arc.asgi())
+    switched = overrides_for(arc, audience_Plus="on")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers={**principal("alice"), **switched}).status_code == 403
+
+
+def test_narrow_permission_switches_off_only(memory: InMemoryAvailability) -> None:
+    arc, _ = make(
+        memory, environment="Production", trust=True, switching=SwitchingOptions(override_permission="narrow")
+    )
+    client = TestClient(arc.asgi())
+    caller = principal("alice")
+    widening = overrides_for(arc, audience_Admin="on")
+    assert client.post(PAY, json={"amount": 1}, headers={**caller, **widening}).status_code == 403
+    memory.grant("Plus")
+    narrowing = overrides_for(arc, audience_Plus="off")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers={**caller, **narrowing}).status_code == 403
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=caller).status_code == 200
+    # Anonymous callers never get a permission.
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=narrowing).status_code == 200
+
+
+def test_widen_permission_switches_on_and_off(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True, switching=SwitchingOptions(override_permission="widen"))
+    client = TestClient(arc.asgi())
+    switched = overrides_for(arc, audience_Admin="on")
+    assert client.post(PAY, json={"amount": 1}, headers={**principal("alice"), **switched}).status_code == 200
+
+
+def test_a_rehearsal_preset_grants_and_suspends(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory)
+    arc.with_rehearsal("Staging", grants=["Plus", "Undeclared"], suspends=["Fleet/Billing"])
+    client = TestClient(arc.asgi())
+    memory.grant("Admin")
+    staging = {REHEARSAL_HEADER: "staging"}
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers=staging).status_code == 200
+    assert client.post(DOCK, json={"vesselId": "v1"}).status_code == 403
+    suspended = client.post(PAY, json={"amount": 1}, headers=staging).json()
+    assert suspended["authorizationFailureReason"] == "Suspended"
+    assert client.post(PAY, json={"amount": 1}).status_code == 200
+    # The preset's suspension cannot be overridden either.
+    switched = {**staging, **overrides(client, part_Fleet__Billing="on")}
+    assert client.post(PAY, json={"amount": 1}, headers=switched).json()["authorizationFailureReason"] == "Suspended"
+
+
+def test_sources_grant_and_suspend_at_the_rehearsal_level(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory)
+    arc.with_rehearsal("Staging").with_rehearsal("Demo")
+    client = TestClient(arc.asgi())
+    memory.grant("Plus", rehearsal="Staging")
+    memory.grant("Admin")
+    memory.suspend("Fleet/Billing", rehearsal="staging")
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers={REHEARSAL_HEADER: "Staging"}).status_code == 200
+    assert client.post(DOCK, json={"vesselId": "v1"}, headers={REHEARSAL_HEADER: "Demo"}).status_code == 403
+    assert client.post(PAY, json={"amount": 1}, headers={REHEARSAL_HEADER: "Staging"}).status_code == 403
+    assert client.post(PAY, json={"amount": 1}, headers={REHEARSAL_HEADER: "Demo"}).status_code == 200
+    memory.resume("Fleet/Billing", rehearsal="Staging")
+    assert client.post(PAY, json={"amount": 1}, headers={REHEARSAL_HEADER: "Staging"}).status_code == 200
 
 
 async def test_manifest_of_the_application_decides_like_the_application() -> None:
