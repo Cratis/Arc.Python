@@ -221,7 +221,7 @@ Revalidations that still hold are not audited, so only real changes appear. Only
 
 The default, `LoggingAudit`, writes a log entry in the `audit` logger at information level. The entry has the action's event id and the record's fields as `extra` attributes. With OpenTelemetry installed, it also adds a `cratis.audit` event to the current span. Every request span is tagged with `cratis.tenant`, `cratis.rehearsal` (absent for production) and `cratis.selection.elevated` (`true` in a rehearsal or with overrides).
 
-Register your own audit with `arc.use_audit(...)`; it has one method, `record(record: AuditRecord)`, sync or async.
+The [Chronicle integration](chronicle.md#options) also appends an event per action, named like the action, to the event log of the tenant's production namespace. The caller is the event source. Register your own audit with `arc.use_audit(...)`; it has one method, `record(record: AuditRecord)`, sync or async.
 
 ## Related
 
