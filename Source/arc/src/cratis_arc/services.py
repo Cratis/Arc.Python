@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, get_origin
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args, get_origin
 
 from .types import resolved_signature
 
@@ -116,6 +116,9 @@ class Services:
         registration = self._registrations.get(annotation)
         if registration is not None:
             return self._from_registration(annotation, registration, context)
+        rehearsal_scoped = _rehearsal_scoped(annotation, context)
+        if rehearsal_scoped is not Services.NOT_RESOLVED:
+            return rehearsal_scoped
         for resolver in self._resolvers:
             value = resolver(annotation, context)
             if value is not Services.NOT_RESOLVED:
@@ -157,6 +160,33 @@ class Services:
                 raise UnresolvedDependencyError(annotation, name)
             kwargs[name] = value
         return factory(**kwargs)
+
+
+def _rehearsal_scoped(annotation: Any, context: ArcContext) -> Any:
+    """The rehearsal the operation runs in, the configuration, and services kept per rehearsal."""
+    from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration
+    from .rehearsals.model import RehearsalContext
+    from .rehearsals.resolution import rehearsal_of
+
+    if annotation is RehearsalContext:
+        return rehearsal_of(context)
+    if annotation is RehearsalConfiguration:
+        return context.arc.configuration
+    per_rehearsal = context.arc.per_rehearsal_services
+    if not per_rehearsal:
+        return Services.NOT_RESOLVED
+    if get_origin(annotation) is PerRehearsal:
+        arguments = get_args(annotation)
+        if arguments and arguments[0] in per_rehearsal:
+            return per_rehearsal[arguments[0]]
+        return Services.NOT_RESOLVED
+    try:
+        registered = per_rehearsal.get(annotation)
+    except TypeError:  # an unhashable annotation
+        return Services.NOT_RESOLVED
+    if registered is None:
+        return Services.NOT_RESOLVED
+    return registered.for_rehearsal(rehearsal_of(context).name)
 
 
 async def invoke(

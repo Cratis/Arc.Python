@@ -1,7 +1,12 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Availability as an Arc extension: the gate, ``/.cratis/availability`` and the development tools."""
+"""Availability as an Arc extension: the gate, ``/.cratis/availability`` and ``/.cratis/availability/model``.
+
+What a request sees is layered: the gates and the grants the caller really holds, then the preset of the rehearsal the
+request runs in (the audiences it grants, the parts it suspends), then the caller's own availability overrides, as
+far as its override permission goes. Suspensions are never overridable.
+"""
 
 from __future__ import annotations
 
@@ -17,11 +22,14 @@ from ..context import ArcContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..observable import ObservableSubject
 from ..pipeline import GateOutcome
+from ..rehearsals.model import Rehearsal
+from ..rehearsals.resolution import rehearsal_of
 from ..results import QueryResult, ValidationResult
+from ..structure import location_segments
 from .declaration import named_conditions
 from .definition import Availability
-from .development import AvailabilityOverrides
-from .engine import UNDECIDED, AvailabilityFailure, Decision, DecisionKind, Environment, Part, decide
+from .engine import UNDECIDED, AvailabilityFailure, Decision, DecisionKind, Environment, Part, decide, suspended_by
+from .overrides import AvailabilityOverrides, OverrideDecodeError, OverrideManifest, decode_overrides
 from .parts import DECISION_ITEM, AvailableParts, UnavailablePart, observe_unavailable
 from .sources import AudienceSource, AudienceSubject, SuspensionSource
 
@@ -32,12 +40,13 @@ if TYPE_CHECKING:
     from ..application import Arc
     from ..hosting.asgi import ArcHost
 
-__all__ = ["MODEL_ROUTE", "OVERRIDES_ROUTE", "AvailabilityExtension"]
+__all__ = ["MODEL_ROUTE", "AvailabilityExtension", "AvailabilityLayers"]
 
 logger = logging.getLogger("cratis_arc.availability")
 
 MODEL_ROUTE = "/.cratis/availability/model"
-OVERRIDES_ROUTE = "/.cratis/availability/overrides"
+SWITCHED_OFF = "Switched off by an availability override"
+LAYERS_ITEM = "cratis_arc.availability.layers"
 RETRY_MESSAGE = "The availability could not be decided. Try again."
 
 
@@ -50,6 +59,27 @@ def _value_reader(provider: Callable[[dict[str, Any]], Any]) -> Callable[[dict[s
         return await _await(provider(ambient))
 
     return read
+
+
+@dataclass(frozen=True)
+class AvailabilityLayers:
+    """What the rehearsal preset and the caller's overrides layer on top of production for one request.
+
+    Args:
+        rehearsal: The rehearsal the request runs in, or ``None`` for production.
+        grants: The declared audiences the rehearsal grants.
+        suspends: The paths the rehearsal suspends.
+        overrides: The caller's overrides, as far as its permission goes.
+    """
+
+    rehearsal: Rehearsal | None = None
+    grants: tuple[str, ...] = ()
+    suspends: tuple[str, ...] = ()
+    overrides: AvailabilityOverrides = AvailabilityOverrides()
+
+    @property
+    def is_empty(self) -> bool:
+        return self.rehearsal is None and self.overrides.is_empty
 
 
 @dataclass
@@ -71,8 +101,6 @@ class AvailabilityExtension:
         definition: The :class:`Availability` vocabulary. Defaults to an empty one.
         audience_source: Who holds which audience. Without one, nobody holds any.
         suspension_source: The suspended paths. Without one, nothing is suspended.
-        development_tools: Serve ``/.cratis/availability/model`` and ``/.cratis/availability/overrides`` and apply
-            the overrides. ``None`` (default) does so in Development only.
     """
 
     def __init__(
@@ -81,15 +109,13 @@ class AvailabilityExtension:
         definition: Availability | None = None,
         audience_source: AudienceSource | None = None,
         suspension_source: SuspensionSource | None = None,
-        development_tools: bool | None = None,
     ) -> None:
         self.definition = definition or Availability()
         self.audience_source = audience_source
         self.suspension_source = suspension_source
-        self.development_tools = development_tools
-        self.overrides = AvailabilityOverrides()
         self.arc: Arc | None = None
         self._parts: dict[tuple[str, Any], Part] | None = None
+        self._override_manifest: OverrideManifest | None = None
         self._observers: list[_Observer] = []
 
     # -- configuration ------------------------------------------------------------------------------------------
@@ -103,18 +129,10 @@ class AvailabilityExtension:
         arc.add_query_filter(self._parts_filter)
         arc.add_read_model(AvailableParts, observe_unavailable)
         arc.add_route(HttpRoute(MODEL_ROUTE, ("GET",), self._model_route))
-        arc.add_route(HttpRoute(OVERRIDES_ROUTE, ("POST",), self._overrides_route))
         for source in {id(s): s for s in (self.audience_source, self.suspension_source) if s is not None}.values():
             add_listener = getattr(source, "add_listener", None)
             if callable(add_listener):
                 add_listener(self.changed)
-
-    @property
-    def development_active(self) -> bool:
-        """Whether the development tools are served and the overrides applied."""
-        if self.development_tools is None:
-            return self.arc is not None and self.arc.options.is_development
-        return self.development_tools
 
     # -- parts --------------------------------------------------------------------------------------------------
 
@@ -168,43 +186,94 @@ class AvailabilityExtension:
 
     # -- deciding -----------------------------------------------------------------------------------------------
 
+    @property
+    def override_manifest(self) -> OverrideManifest:
+        """The entries overrides are encoded against: the declared audiences, then every module, feature and slice
+        path of the application."""
+        if self._override_manifest is None:
+            paths: set[str] = set()
+            for part in self._part_map().values():
+                segments = location_segments(part.module, part.feature, part.slice)
+                paths.update("/".join(segments[:length]) for length in range(1, len(segments) + 1))
+            self._override_manifest = OverrideManifest.of((a["name"] for a in self.definition.audiences), paths)
+        return self._override_manifest
+
+    def layers(self, context: ArcContext) -> AvailabilityLayers:
+        """What the rehearsal preset and the caller's overrides layer on top of production for ``context``.
+
+        Overrides that cannot be decoded, or are encoded against another manifest version, are dropped and logged.
+        """
+        rehearsal = rehearsal_of(context)
+        cached = context.items.get(LAYERS_ITEM)
+        if cached is not None and cached[0] is rehearsal:
+            return cached[1]  # type: ignore[no-any-return]
+        overrides = AvailabilityOverrides()
+        if rehearsal.availability_overrides is not None:
+            try:
+                decoded = decode_overrides(rehearsal.availability_overrides, self.override_manifest)
+                overrides = decoded.permitted_by(rehearsal.override_permission)
+            except OverrideDecodeError as error:
+                logger.info("The availability overrides of a request could not be applied and were dropped: %s", error)
+        declared = {a["name"] for a in self.definition.audiences}
+        preset = rehearsal.rehearsal
+        layers = AvailabilityLayers(
+            rehearsal=preset,
+            grants=tuple(g for g in preset.grants if g in declared) if preset else (),
+            suspends=preset.suspends if preset else (),
+            overrides=overrides,
+        )
+        context.items[LAYERS_ITEM] = (rehearsal, layers)
+        return layers
+
     async def decide(self, context: ArcContext, part: Part, arguments: dict[str, Any] | None = None) -> Decision:
-        """Decide a part for a context. Raises :class:`AvailabilityFailure` when it cannot be decided."""
-        overrides = self.overrides if self.development_active else AvailabilityOverrides()
-        switch = overrides.switch(part)
-        if switch == "off":
-            return Decision(DecisionKind.UNAVAILABLE, ("switched off",))
-        if switch == "on":
-            return Decision(DecisionKind.AVAILABLE)
-        if not part.gates and self.suspension_source is None:
+        """Decide a part for a context. Raises :class:`AvailabilityFailure` when it cannot be decided.
+
+        A suspension is decided first, before any override and any gate: neither a real suspension nor one of the
+        rehearsal preset can be overridden. The caller's overrides come next, whatever the gates say, then the gates.
+        """
+        layers = self.layers(context)
+        if not part.gates and self.suspension_source is None and layers.is_empty:
             return Decision(DecisionKind.AVAILABLE)
         try:
-            return await decide(part, await self._environment(context, arguments or {}, overrides))
+            suspended = await self._suspended(layers)
+            if suspended_by(part, suspended):
+                return Decision(DecisionKind.SUSPENDED)
+            switch = layers.overrides.switch(part)
+            if switch == "off":
+                return Decision(DecisionKind.UNAVAILABLE, (SWITCHED_OFF,))
+            if switch == "on" or not part.gates:
+                return Decision(DecisionKind.AVAILABLE)
+            return await decide(part, self._environment(context, arguments or {}, layers))
         except AvailabilityFailure:
             raise
         except Exception as error:  # noqa: BLE001
             raise AvailabilityFailure(str(error)) from error
 
-    async def _environment(
-        self, context: ArcContext, arguments: dict[str, Any], overrides: AvailabilityOverrides
-    ) -> Environment:
-        suspended: list[str] = []
+    async def _suspended(self, layers: AvailabilityLayers) -> list[str]:
+        suspended = list(layers.suspends)
         if self.suspension_source is not None:
-            suspended = list(await _await(self.suspension_source.suspended()))
+            suspended.extend(await _await(self.suspension_source.suspended()))
+            suspended_in = getattr(self.suspension_source, "suspended_in", None)
+            if layers.rehearsal is not None and callable(suspended_in):
+                suspended.extend(await _await(suspended_in(layers.rehearsal.name)))
+        return suspended
+
+    def _environment(self, context: ArcContext, arguments: dict[str, Any], layers: AvailabilityLayers) -> Environment:
         declared = {a["name"] for a in self.definition.audiences}
         tenant = context.tenant_id
         user = context.principal.id
+        rehearsal = layers.rehearsal.name if layers.rehearsal is not None else None
 
         async def audiences() -> Any:
             if self.audience_source is None:
                 held: list[str] = []
             else:
-                subject = AudienceSubject(tenant=tenant, user=user, application=self.arc)
+                subject = AudienceSubject(tenant=tenant, user=user, application=self.arc, rehearsal=rehearsal)
                 names = await _await(self.audience_source.grants(subject))
                 if names is UNDECIDED or names is None:
                     return UNDECIDED
                 held = list(names)
-            return [name for name in overrides.audiences(held) if name in declared]
+            return [name for name in layers.overrides.audiences([*held, *layers.grants]) if name in declared]
 
         return Environment(
             # The tenant and the identity come from the server; nothing in the arguments replaces them.
@@ -217,7 +286,6 @@ class AvailabilityExtension:
             values={v.name: _value_reader(v.provider) for v in self.definition.values},
             blocks={b["name"]: b["gate"] for b in self.definition.blocks},
             conditions=named_conditions(),
-            suspended=suspended,
         )
 
     async def gate(
@@ -326,22 +394,15 @@ class AvailabilityExtension:
         if value != observer.subject.value:
             observer.subject.next(value)
 
-    # -- development tools --------------------------------------------------------------------------------------
+    # -- /.cratis/availability/model ----------------------------------------------------------------------------
 
-    def apply_overrides(self, overrides: AvailabilityOverrides | dict[str, Any]) -> AvailabilityOverrides:
-        """Replace the overrides and tell open sessions. Raises when the development tools are not active."""
-        if not self.development_active:
-            raise RuntimeError("Availability overrides are only applied when the development tools are active")
-        self.overrides = (
-            overrides if isinstance(overrides, AvailabilityOverrides) else AvailabilityOverrides.from_wire(overrides)
-        )
-        self.changed()
-        return self.overrides
-
-    def model(self) -> dict[str, Any]:
-        """What ``GET /.cratis/availability/model`` answers."""
+    def model(self, context: ArcContext | None = None) -> dict[str, Any]:
+        """What ``GET /.cratis/availability/model`` answers: the vocabulary, the overrides of the request, and the
+        entries and manifest version overrides are encoded against."""
+        manifest = self.override_manifest
+        overrides = self.layers(context).overrides if context is not None else AvailabilityOverrides()
         return {
-            "overrides": self.overrides.to_wire(),
+            "overrides": overrides.to_wire(),
             "audiences": [
                 {"name": a["name"], "description": a["description"], "source": ""}
                 for a in sorted(self.definition.audiences, key=lambda a: a["name"])
@@ -355,30 +416,17 @@ class AvailabilityExtension:
                 {"name": v.name, "type": "", "origin": v.origin, "required": v.required} for v in self.definition.values
             ],
             "personas": [],
+            "manifestVersion": manifest.version,
+            "entries": list(manifest.entries),
         }
 
-    async def _development_context(self, request: Request, host: ArcHost) -> ArcContext | Response | None:
-        if not self.development_active or host.arc.options.introspection_mode is False:
+    async def _model_route(self, request: Request, host: ArcHost) -> Response | None:
+        if host.arc.options.introspection_mode is False:
             return None
         context = await host.context_or_401(request)
         if not isinstance(context, ArcContext):
             return context
-        return host.discovery_allowed(context) or context
-
-    async def _model_route(self, request: Request, host: ArcHost) -> Response | None:
-        context = await self._development_context(request, host)
-        if not isinstance(context, ArcContext):
-            return context
-        return host.json(context, request, 200, self.model())
-
-    async def _overrides_route(self, request: Request, host: ArcHost) -> Response | None:
-        from starlette.responses import Response
-
-        context = await self._development_context(request, host)
-        if not isinstance(context, ArcContext):
-            return context
-        ok, body = await host.read_json(request)
-        if not ok or not isinstance(body, dict):
-            return Response(status_code=400)
-        applied = self.apply_overrides(body)
-        return host.json(context, request, 200, applied.to_wire())
+        denied = host.discovery_allowed(context)
+        if denied is not None:
+            return denied
+        return host.json(context, request, 200, self.model(context), **{"Cache-Control": "no-store, private"})

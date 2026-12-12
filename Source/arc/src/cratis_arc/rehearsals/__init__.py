@@ -1,0 +1,81 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Rehearsals: stages inside the production deployment where an authorized caller tries things out.
+
+The application declares them, a caller selects one per request with ``x-cratis-rehearsal``, and every request runs
+in production unless it asks for a rehearsal::
+
+    arc.with_rehearsal("Staging", description="Against partners' test systems", grants=["Preview"],
+                       suspends=["Payments/Settlement"])
+
+A rehearsal has its own configuration (``rehearsals:<Name>:<key>``, falling back to production) and an availability
+preset (audiences it grants, parts it suspends), on top of which a caller may send availability overrides.
+"""
+
+from .configuration import REHEARSALS_KEY, PerRehearsal, RehearsalConfiguration, bind_options
+from .model import (
+    PRODUCTION,
+    RESERVED_NAMES,
+    DuplicateRehearsal,
+    InvalidRehearsalName,
+    OverridePermission,
+    Rehearsal,
+    RehearsalContext,
+    Rehearsals,
+    RehearsalTrust,
+    is_valid_rehearsal_name,
+    physical_name,
+)
+from .resolution import (
+    AVAILABILITY_OVERRIDE_PERMISSION_HEADER,
+    AVAILABILITY_OVERRIDES_HEADER,
+    BRANCH_HEADER,
+    REHEARSAL_HEADER,
+    RehearsalRefusal,
+    RehearsalResolution,
+    current_rehearsal,
+    resolve_rehearsal,
+)
+from .switching import (
+    RolesSwitchingPolicy,
+    SelectableRehearsals,
+    SwitchingOptions,
+    SwitchingPolicy,
+    SwitchingStatus,
+    selectable_rehearsals,
+    switching_status,
+)
+
+__all__ = [
+    "AVAILABILITY_OVERRIDES_HEADER",
+    "AVAILABILITY_OVERRIDE_PERMISSION_HEADER",
+    "BRANCH_HEADER",
+    "PRODUCTION",
+    "REHEARSALS_KEY",
+    "REHEARSAL_HEADER",
+    "RESERVED_NAMES",
+    "DuplicateRehearsal",
+    "InvalidRehearsalName",
+    "OverridePermission",
+    "PerRehearsal",
+    "Rehearsal",
+    "RehearsalConfiguration",
+    "RehearsalContext",
+    "RehearsalRefusal",
+    "RehearsalResolution",
+    "RehearsalTrust",
+    "Rehearsals",
+    "RolesSwitchingPolicy",
+    "SelectableRehearsals",
+    "SwitchingOptions",
+    "SwitchingPolicy",
+    "SwitchingStatus",
+    "bind_options",
+    "current_rehearsal",
+    "is_valid_rehearsal_name",
+    "physical_name",
+    "resolve_rehearsal",
+    "selectable_rehearsals",
+    "switching_status",
+]

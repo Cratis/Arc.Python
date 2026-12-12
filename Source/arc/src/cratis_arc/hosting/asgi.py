@@ -26,10 +26,19 @@ from ..context import ArcContext, QueryContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
 from ..introspection import commands_catalog, identity_details_schema, queries_catalog
+from ..rehearsals.endpoints import LIST_ROUTE, SELECTABLE_ROUTE, selectable_route
+from ..rehearsals.switching import switching_status
 from ..results import CommandResult, QueryResult, ValidationResult
 from ..structure import application_structure
 from ..wire import dumps, encode
-from .request import AuthenticationFailed, build_context, correlation_of, query_context_from, split_query_string
+from .request import (
+    AuthenticationFailed,
+    RehearsalRefused,
+    build_context,
+    correlation_of,
+    query_context_from,
+    split_query_string,
+)
 
 if TYPE_CHECKING:
     from ..application import Arc
@@ -83,7 +92,15 @@ class ArcHost:
         return ArcResponse(body, status_code=status, headers=merged)
 
     async def context_or_401(self, connection: HTTPConnection) -> ArcContext | Response:
+        """The context of a request, or the response refusing it: ``401`` when authentication failed, ``403`` when it
+        asks for a rehearsal it may not use."""
         context = await build_context(self.arc, connection)
+        if isinstance(context, RehearsalRefused):
+            return ArcResponse(
+                {"message": "The requested rehearsal is not allowed."},
+                status_code=403,
+                headers={self.arc.options.correlation_header: str(context.correlation_id)},
+            )
         if isinstance(context, AuthenticationFailed):
             return ArcResponse(
                 {"message": "Authentication failed."},
@@ -276,6 +293,8 @@ class ArcHost:
     async def discovery(self, request: Request, method: str, path: str) -> Response | None:
         if path == "/.cratis/me" and method == "GET":
             return await self.me(request)
+        if path == SELECTABLE_ROUTE and method == "GET":
+            return await selectable_route(request, self)
         if path in ("/.cratis/queries/sse", "/.cratis/queries/sse/subscribe", "/.cratis/queries/sse/unsubscribe"):
             return await self.observables.sse_hub(request, path, method)
         catalogs: dict[str, Callable[[], Any]] = {
@@ -283,6 +302,7 @@ class ArcHost:
             "/.cratis/queries": lambda: queries_catalog(self.arc),
             "/.cratis/identity-details/schema": lambda: identity_details_schema(self.arc),
             "/.cratis/structure": lambda: application_structure(self.arc),
+            LIST_ROUTE: lambda: [rehearsal.to_wire() for rehearsal in self.arc.rehearsals],
         }
         per_user: dict[str, Callable[[ArcContext], Awaitable[Any]]] = {
             "/.cratis/users": self.users,
@@ -342,12 +362,15 @@ class ArcHost:
         headers = {"Cache-Control": "no-store, private", "Vary": "cookie"}
         context = await self.context_or_401(request)
         if isinstance(context, Response):
-            return Response(status_code=401, headers=headers)
+            return Response(status_code=403 if context.status_code == 403 else 401, headers=headers)
         identity = await resolve_identity(self.arc.identity_provider, context)
         if identity.status != 200:
             response = Response(status_code=identity.status, headers=headers)
         else:
-            response = self.json(context, request, 200, identity.to_wire(), **headers)
+            body = identity.to_wire()
+            body["rehearsal"] = context.rehearsal.name
+            body["switching"] = (await switching_status(self.arc, context.principal)).to_wire()
+            response = self.json(context, request, 200, body, **headers)
         response.delete_cookie(".cratis-identity", path="/")
         return response
 

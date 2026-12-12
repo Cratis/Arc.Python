@@ -135,8 +135,8 @@ An audience source answers which audiences a caller holds; a suspension source a
 
 | Protocol | Method |
 | --- | --- |
-| `AudienceSource` | `grants(subject: AudienceSubject)` returns audience names. The subject has `tenant` and `user`. Return `UNDECIDED` when it cannot decide; raise when the store is down |
-| `SuspensionSource` | `suspended()` returns paths; raise when the store is down |
+| `AudienceSource` | `grants(subject: AudienceSubject)` returns audience names. The subject has `tenant`, `user` and `rehearsal` (`None` in production). Return `UNDECIDED` when it cannot decide; raise when the store is down |
+| `SuspensionSource` | `suspended()` returns paths; raise when the store is down. An optional `suspended_in(rehearsal)` returns the paths suspended only in that rehearsal |
 
 A source with an `add_listener(callback)` method is told about changes, and Arc pushes the new state to the frontend.
 
@@ -149,11 +149,13 @@ memory.grant("Plus", tenant="acme")  # every user of the tenant
 memory.grant("Admin", user="u1")  # one user
 memory.grant("Preview")  # everyone
 memory.withdraw("Plus", tenant="acme")
+memory.grant("Beta", rehearsal="Staging")  # everyone, while a request runs in the rehearsal
 memory.suspend("Fleet")  # a module, "Fleet/Docking" a slice, or a part's full name
 memory.resume("Fleet")
+memory.suspend("Fleet/Billing", rehearsal="Staging")  # only in the rehearsal
 ```
 
-Grants from the tenant, the user and the system levels add up; no level takes precedence.
+Grants from the tenant, the user, the system and the rehearsal levels add up; no level takes precedence.
 
 ### Paths
 
@@ -175,19 +177,55 @@ The observable query at `/.cratis/availability` tells the frontend what is unava
 
 Everything not listed is available. Pass `part` to ask about one part, and `arguments` (a JSON object) for the arguments its conditions read.
 
-## Development tools
+## Rehearsal presets and availability overrides
 
-In Development, or when `development_tools=True`:
+What a request sees is layered, and each layer is applied on top of the one before:
 
-- `GET /.cratis/availability/model` returns the vocabulary, the gates, the context values and the current overrides.
-- `POST /.cratis/availability/overrides` switches parts and audiences for the whole application, to try the application as another customer would see it. The body has `enabledAudiences`, `disabledAudiences`, `enabledPaths` and `disabledPaths`; a disabled path wins over an enabled one.
+1. The gates and the grants the caller really holds.
+2. The preset of the [rehearsal](rehearsals.md) the request runs in: the audiences it grants and the parts it suspends.
+3. The availability overrides the caller sends with the request.
 
-```bash
-curl -X POST localhost:8000/.cratis/availability/overrides \
-  -H 'content-type: application/json' -d '{"disabledPaths": ["Fleet/Docking"]}'
+Suspensions are never overridable. A part suspended by a source or by the rehearsal preset stays suspended whatever the overrides say. A preset grants only declared audiences.
+
+Overrides belong to one caller and travel with every request in the `x-cratis-availability-overrides` header. Arc never keeps them, and they never change what anyone else sees. How far they may change anything is the caller's override permission:
+
+| Permission | Effect |
+| --- | --- |
+| `none` | Overrides are dropped |
+| `narrow` | Audiences and parts can be switched off, never on |
+| `widen` | Audiences and parts can be switched on and off |
+
+In Development a caller may widen. Elsewhere the [switching settings](rehearsals.md#switching-settings) decide. Overrides that cannot be decoded, are encoded against another manifest version, or exceed the permission are dropped and logged. They never fail the request.
+
+### The override encoding
+
+Overrides are encoded against the entries of the application. `GET /.cratis/availability/model` reports the entries with their version, beside the vocabulary and the overrides of the request itself:
+
+```json
+{
+  "manifestVersion": "69cd5d8b63aa83f5",
+  "entries": ["audience:Plus", "audience:Preview", "part:Fleet", "part:Fleet/Billing"]
+}
 ```
 
-Elsewhere, both routes answer `404`.
+The entries are the declared audiences sorted ordinal and prefixed `audience:`, followed by every module, feature and slice path sorted ordinal and prefixed `part:`. The version is the first 16 lowercase hexadecimal characters of the SHA-256 of the entries joined by a line feed, encoded as UTF-8.
+
+The header value is `v1.<manifestVersion>.<bits>`. Every entry gets two bits in entry order, packed least significant bit first into bytes: `00` none, `01` on, `10` off, `11` reserved. The bytes are base64url encoded without padding, and trailing zero bytes may be left out. Switching `Plus` on and `Fleet/Billing` off for the entries above gives the byte `0x81`:
+
+```text
+x-cratis-availability-overrides: v1.69cd5d8b63aa83f5.gQ
+```
+
+A path covers everything beneath it, and off wins over on. `encode_overrides` and `decode_overrides` in `cratis_arc.availability` do the same in Python:
+
+```python
+from cratis_arc.availability import OverrideManifest, encode_overrides
+
+manifest = OverrideManifest.of(["Plus", "Preview"], ["Fleet", "Fleet/Billing"])
+encode_overrides(manifest, {"audience:Plus": "on", "part:Fleet/Billing": "off"})  # 'v1.69cd5d8b63aa83f5.gQ'
+```
+
+`/.cratis/availability/model` is a [discovery route](introspection.md): anonymous in Development, and for authenticated callers elsewhere. The host-wide `POST /.cratis/availability/overrides` of earlier versions is gone; a tool such as Lens sends the header with each request instead.
 
 ## The availability manifest
 

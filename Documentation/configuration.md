@@ -32,7 +32,7 @@ arc = Arc(
 | --- | --- | --- |
 | `route_prefix` | `"api"` | Prefix of command and query routes |
 | `segments_to_skip` | `1` | Leading namespace segments left out of routes, proxy folders, the structure and availability paths |
-| `environment` | From the environment, else `"Production"` | `"Development"` turns on exception detail, anonymous discovery and the development tools |
+| `environment` | From the environment, else `"Production"` | `"Development"` turns on exception detail, anonymous discovery, and rehearsals and availability overrides from headers |
 | `introspection` | `None` | `"anonymous"`, `"authenticated"` or `False`; `None` is anonymous in Development and authenticated elsewhere. See [Introspection](introspection.md) |
 | `trust_forwarded_identity_headers` | `None` | Authenticate from `x-ms-client-principal` headers; `None` trusts them in Development only |
 | `require_authentication_by_default` | `False` | Require an authenticated caller for everything not marked `allow_anonymous` |
@@ -46,6 +46,7 @@ arc = Arc(
 | `event_model` | `None` | Serve the [event model explorer](event-model.md); `None` serves it in Development |
 | `event_model_strict` | `False` | Fail the event model build when the model is incomplete |
 | `metadata_directory` | `None` | Where `cratis-arc build` writes the event model and the availability manifest; `None` is `.cratis` in the first package |
+| `switching` | `SwitchingOptions()` | What callers may switch: rehearsals, tenants and availability overrides. Everything is off. See [Rehearsals](rehearsals.md#switching-settings) |
 
 ### Environment
 
@@ -57,7 +58,8 @@ arc = Arc(
 | Discovery routes and the event model explorer | Anonymous | Authenticated callers |
 | Forwarded identity headers | Trusted | Not trusted |
 | Query health | Anyone | Authenticated callers |
-| Availability development tools | Served | Not served |
+| Rehearsals and availability overrides from headers | Accepted, overrides may widen | Only as the [switching settings](rehearsals.md#switching-settings) allow |
+| User switching reported by `/.cratis/me` | Selectable | Fixed |
 | Event model computed when not built | Yes | No |
 
 Each row follows its own option when that option is set.
@@ -88,7 +90,7 @@ Each extension takes its own options:
 
 - [MongoDB](mongodb.md#configure): `MongoDB(url=..., database=..., ...)`.
 - [Chronicle](chronicle.md#options): `Chronicle(connection_string=..., event_store=..., ...)`.
-- [Availability](availability.md): `AvailabilityExtension(definition=..., audience_source=..., suspension_source=..., development_tools=None)`.
+- [Availability](availability.md): `AvailabilityExtension(definition=..., audience_source=..., suspension_source=...)`.
 
 ## Fixed limits
 

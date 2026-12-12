@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .rehearsals.model import PRODUCTION, RehearsalContext
 from .results import Paging, Sorting
 
 if TYPE_CHECKING:
@@ -70,6 +71,7 @@ class ArcContext:
     """The context of one Arc operation.
 
     Inject it into a command handler or a query by declaring a parameter annotated ``ArcContext``.
+    ``rehearsal`` is the rehearsal the operation runs in, with its availability overrides; production by default.
     """
 
     arc: Arc
@@ -80,6 +82,7 @@ class ArcContext:
     query: QueryContext | None = None
     items: dict[Any, Any] = field(default_factory=dict)
     allowed_severity: int | None = None
+    rehearsal: RehearsalContext = PRODUCTION
 
     @property
     def is_default_tenant(self) -> bool:

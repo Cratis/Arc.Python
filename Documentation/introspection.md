@@ -16,6 +16,8 @@ An Arc for Python application describes itself under `/.cratis`: its commands an
 | `GET /.cratis/users` | The [development users](authorization-and-identity.md#development-users-and-tenants) |
 | `GET /.cratis/tenants` | The development tenants |
 | `GET /.cratis/context` | The header that selects the tenant and the [headers Lens should send](authorization-and-identity.md#development-context) |
+| `GET /.cratis/rehearsals` | The declared [rehearsals](rehearsals.md) and their presets |
+| `GET /.cratis/availability/model` | The [availability](availability.md#the-override-encoding) vocabulary, the overrides of the request, and the entries overrides are encoded against |
 
 ```json
 [{"name": "DockVessel", "namespace": "Fleet.Docking", "route": "/api/fleet/docking/dock-vessel", "type": "Harbor.Fleet.Docking.DockVessel", "documentationSummary": "", "payloadSchema": {"type": "object", "properties": {"vesselId": {"type": "string"}}, "required": ["vesselId"]}}]
@@ -49,4 +51,5 @@ Lens signs in through the forwarded identity headers, so switching users works o
 ## Related
 
 - [Configuration](configuration.md) for `introspection` and `display_names`.
-- [Availability](availability.md#development-tools) for its own development routes.
+- [Availability](availability.md#rehearsal-presets-and-availability-overrides) for availability overrides.
+- [Rehearsals](rehearsals.md) for selecting a rehearsal.

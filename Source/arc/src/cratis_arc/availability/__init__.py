@@ -27,10 +27,18 @@ It is one gate and it runs first, before filters, authorization, binding and val
 from .condition import ABSENT, Condition, NamedCondition, Outcome
 from .declaration import available, gate_of
 from .definition import Availability, ContextValue
-from .development import AvailabilityOverrides
 from .engine import UNDECIDED, AvailabilityFailure, Decision, DecisionKind, Environment, Part, decide
-from .extension import AvailabilityExtension
+from .extension import AvailabilityExtension, AvailabilityLayers
 from .manifest import ManifestError, build_manifest, decode, write_manifest
+from .overrides import (
+    AvailabilityOverrides,
+    AvailabilitySwitch,
+    OverrideDecodeError,
+    OverrideDecodeFailure,
+    OverrideManifest,
+    decode_overrides,
+    encode_overrides,
+)
 from .parts import AvailableParts, UnavailablePart
 from .sources import AudienceSource, AudienceSubject, InMemoryAvailability, SuspensionSource
 
@@ -42,7 +50,9 @@ __all__ = [
     "Availability",
     "AvailabilityExtension",
     "AvailabilityFailure",
+    "AvailabilityLayers",
     "AvailabilityOverrides",
+    "AvailabilitySwitch",
     "AvailableParts",
     "Condition",
     "ContextValue",
@@ -53,6 +63,9 @@ __all__ = [
     "ManifestError",
     "NamedCondition",
     "Outcome",
+    "OverrideDecodeError",
+    "OverrideDecodeFailure",
+    "OverrideManifest",
     "Part",
     "SuspensionSource",
     "UnavailablePart",
@@ -60,6 +73,8 @@ __all__ = [
     "build_manifest",
     "decide",
     "decode",
+    "decode_overrides",
+    "encode_overrides",
     "gate_of",
     "write_manifest",
 ]

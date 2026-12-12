@@ -14,13 +14,26 @@ from starlette.requests import HTTPConnection
 
 from ..authentication import AuthenticationRequest, authenticate
 from ..context import ArcContext, QueryContext
+from ..rehearsals.resolution import (
+    AVAILABILITY_OVERRIDES_HEADER,
+    REHEARSAL_HEADER,
+    admit,
+    resolve_rehearsal,
+)
 from ..results import Paging, SortDirection, Sorting
 from ..tenancy import TenantRequest, resolve_tenant
 
 if TYPE_CHECKING:
     from ..application import Arc
 
-__all__ = ["RESERVED_QUERY_KEYS", "build_context", "correlation_of", "query_context_from"]
+__all__ = [
+    "RESERVED_QUERY_KEYS",
+    "AuthenticationFailed",
+    "RehearsalRefused",
+    "build_context",
+    "correlation_of",
+    "query_context_from",
+]
 
 RESERVED_QUERY_KEYS = {"page", "pagesize", "sortby", "sortdirection", "waitforfirstresult", "waitforfirstresulttimeout"}
 
@@ -37,7 +50,14 @@ def correlation_of(arc: Arc, headers: Mapping[str, str]) -> uuid.UUID:
 
 @dataclass
 class AuthenticationFailed:
+    """The request cannot run: the caller could not be authenticated. A WebSocket handshake is closed."""
+
     correlation_id: uuid.UUID
+
+
+@dataclass
+class RehearsalRefused(AuthenticationFailed):
+    """The request asks for a rehearsal it may not use: refused with ``403``, never run in production instead."""
 
 
 def _allowed_severity(headers: Mapping[str, str]) -> int | None:
@@ -54,7 +74,7 @@ def _allowed_severity(headers: Mapping[str, str]) -> int | None:
 
 
 async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | AuthenticationFailed:
-    """Authenticate, correlate and resolve the tenant of a request or a WebSocket handshake."""
+    """Authenticate, correlate and resolve the tenant and the rehearsal of a request or a WebSocket handshake."""
     headers = {k.lower(): v for k, v in connection.headers.items()}
     correlation_id = correlation_of(arc, headers)
     query = {k: v for k, v in connection.query_params.items()}
@@ -76,7 +96,7 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
     tenant = resolve_tenant(
         arc.options.tenancy, TenantRequest(headers=headers, query=query, host=host, principal=result.principal)
     )
-    return ArcContext(
+    context = ArcContext(
         arc=arc,
         correlation_id=correlation_id,
         tenant_id=tenant,
@@ -84,6 +104,16 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
         headers=headers,
         allowed_severity=_allowed_severity(headers),
     )
+    resolution = await resolve_rehearsal(
+        arc,
+        connection.headers.getlist(REHEARSAL_HEADER),
+        connection.headers.getlist(AVAILABILITY_OVERRIDES_HEADER),
+        result.principal,
+    )
+    if not await admit(arc, resolution, context, connection.url.path) or resolution.context is None:
+        return RehearsalRefused(correlation_id)
+    context.rehearsal = resolution.context
+    return context
 
 
 def _int(value: Any, default: int = 0) -> int:
