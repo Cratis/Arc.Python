@@ -7,6 +7,9 @@ A request asks for a rehearsal with ``x-cratis-rehearsal`` and carries its avail
 ``x-cratis-availability-overrides``:
 
 * a Development host accepts both as sent, with the ``widen`` override permission;
+* behind AuthProxy (``ArcOptions.forwarded_identity``), only what a verified ``v3`` forwarded identity proof covers
+  is accepted: the rehearsal, the overrides and their permission AuthProxy confirmed with the application. A
+  rehearsal header no proof covers is refused as ``not-proven``;
 * any other host accepts a rehearsal when the application allows rehearsal switching, the rehearsal is available to
   the caller and the caller satisfies its policy. Overrides apply only inside a rehearsal that lets the caller use
   them, as far as its permission goes; production always runs as declared.
@@ -32,6 +35,7 @@ from .switching import override_permission_in, refusal_for
 if TYPE_CHECKING:
     from ..application import Arc
     from ..context import ArcContext, Principal
+    from ..forwarded_identity import ForwardedRehearsalProof
 
 __all__ = [
     "AVAILABILITY_OVERRIDES_HEADER",
@@ -54,7 +58,7 @@ BRANCH_HEADER = "x-cratis-branch"
 """Never selectable from outside; Arc ignores it from callers."""
 AVAILABILITY_OVERRIDES_HEADER = "x-cratis-availability-overrides"
 AVAILABILITY_OVERRIDE_PERMISSION_HEADER = "x-cratis-availability-override-permission"
-"""Written by AuthProxy under its forwarded identity proof; Arc for Python does not verify the proof and ignores it."""
+"""Written by AuthProxy under its forwarded identity proof; read only through a verified ``v3`` proof."""
 
 
 class RehearsalRefusal(enum.Enum):
@@ -72,11 +76,13 @@ class RehearsalRefusal(enum.Enum):
     owner."""
     NOT_AVAILABLE = "NotAvailable"
     """The rehearsal is not available to the caller: ask the operator."""
+    NOT_PROVEN = "NotProven"
+    """Behind AuthProxy, no verified forwarded identity proof covers the rehearsal header."""
 
     @property
     def wire(self) -> str:
-        """``not-available``, ``forbidden``, ``switching-not-allowed`` or ``undeclared`` (also for a malformed
-        header)."""
+        """``not-available``, ``forbidden``, ``switching-not-allowed``, ``not-proven`` or ``undeclared`` (also for a
+        malformed header)."""
         return _WIRE[self]
 
 
@@ -86,6 +92,7 @@ _WIRE = {
     RehearsalRefusal.SWITCHING_NOT_ALLOWED: "switching-not-allowed",
     RehearsalRefusal.NOT_PERMITTED: "forbidden",
     RehearsalRefusal.NOT_AVAILABLE: "not-available",
+    RehearsalRefusal.NOT_PROVEN: "not-proven",
 }
 
 
@@ -134,11 +141,15 @@ def _accept(
 
 
 async def resolve_rehearsal(
-    arc: Arc, rehearsal_values: Sequence[str], override_values: Sequence[str], context: ArcContext
+    arc: Arc,
+    rehearsal_values: Sequence[str],
+    override_values: Sequence[str],
+    context: ArcContext,
+    proof: ForwardedRehearsalProof | None = None,
 ) -> RehearsalResolution:
     """Resolve what a request runs in from the values of its ``x-cratis-rehearsal`` and
-    ``x-cratis-availability-overrides`` headers (every value, as sent) and its context: the authenticated caller and
-    the tenant, still in production."""
+    ``x-cratis-availability-overrides`` headers (every value, as sent), its context (the authenticated caller and the
+    tenant, still in production) and what a verified forwarded identity proof covers."""
     requested, malformed = _read(rehearsal_values)
     overrides, overrides_malformed = _read(override_values)
     if overrides_malformed:
@@ -146,10 +157,24 @@ async def resolve_rehearsal(
     if malformed or (requested is not None and not is_valid_rehearsal_name(requested)):
         return RehearsalResolution(refusal=RehearsalRefusal.MALFORMED, requested=requested)
 
+    if proof is not None:
+        wire = {p.value: p for p in OverridePermission}
+        permission = wire.get(proof.availability_override_permission or "", OverridePermission.NONE)
+        proven = proof.rehearsal is not None or proof.availability_overrides is not None
+        trust = RehearsalTrust.PROOF if proven else RehearsalTrust.DEFAULT
+        return _accept(arc, proof.rehearsal, proof.availability_overrides, permission, trust, overrides_malformed)
+
     if arc.options.is_development:
         return _accept(
             arc, requested, overrides, OverridePermission.WIDEN, RehearsalTrust.DEVELOPMENT, overrides_malformed
         )
+
+    if arc.options.forwarded_identity is not None:
+        # Behind AuthProxy only what the proof covers is trusted. AuthProxy strips these headers from callers.
+        if requested is not None:
+            return RehearsalResolution(refusal=RehearsalRefusal.NOT_PROVEN, requested=requested)
+        dropped = overrides is not None or overrides_malformed
+        return _accept(arc, None, None, OverridePermission.NONE, RehearsalTrust.DEFAULT, dropped)
 
     if requested is None:
         # Production always runs as declared: overrides are only possible inside a rehearsal.

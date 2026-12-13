@@ -63,7 +63,7 @@ class RegisterAuthor(BaseModel):
 - **Commands and queries as Pydantic models.** Fields, rules and authorization are declarations; `handle` is your logic. Nothing is parsed from source: Arc reads the declarations when the application starts.
 - **The Arc HTTP contract on ASGI.** Routes, statuses, result envelopes, paging, sorting, the `QUERY` method and correlation follow the [Arc HTTP contract](/arc/http-contract/), so the existing frontend packages work unchanged.
 - **Observable queries.** Return an `Observable` and Arc serves it as a snapshot, over Server-Sent Events, over a WebSocket, and through the multiplexed hubs with change sets.
-- **Identity and tenancy.** `/.cratis/me` with typed identity details, roles and policies, forwarded identity headers, development users for Lens, and tenant resolvers.
+- **Identity and tenancy.** `/.cratis/me` with typed identity details, roles and policies, forwarded identity headers and AuthProxy's signed forwarded identity, development users for Lens, and tenant resolvers.
 - **Availability.** Audiences, blocks and suspension decide which parts of the application exist for the caller, with the same model as Arc on .NET.
 - **Rehearsals.** Stages inside the production deployment that an authorized caller selects per request, with their own configuration, availability preset and an audit trail.
 - **TypeScript proxies.** `cratis-arc proxies` generates typed commands and queries for React from your Python declarations.

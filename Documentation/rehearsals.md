@@ -66,6 +66,7 @@ A request asks for a rehearsal with the `x-cratis-rehearsal` header. Arc resolve
 | Host | What Arc accepts |
 | --- | --- |
 | Development | The header as sent, so tooling such as Lens can select a rehearsal |
+| Behind AuthProxy (`forwarded_identity`) | What AuthProxy's signed `v3` proof covers; see [Confirming a selection for AuthProxy](#confirming-a-selection-for-authproxy) |
 | Any other environment | The header when `allow_rehearsal_switching` is on and the caller [may select the rehearsal](#who-may-select-a-rehearsal) |
 
 A request that asks for a rehearsal it may not use is refused with `403 Forbidden` and a body that says why. A WebSocket handshake is closed with `1008`. The request is never silently run in production instead. The header must be sent once, with a declared name; the name is matched without regard to case. The `x-cratis-branch` header is never read.
@@ -80,6 +81,7 @@ A request that asks for a rehearsal it may not use is refused with `403 Forbidde
 | `forbidden` | The caller does not satisfy the rehearsal's policy, or the rehearsal declares no gate. Ask the application owner |
 | `switching-not-allowed` | The application does not allow rehearsal switching |
 | `undeclared` | No rehearsal of that name is declared, or the header is malformed |
+| `not-proven` | Behind AuthProxy, no signed proof covers the rehearsal |
 
 Code reads the rehearsal from the context, or asks for a `RehearsalContext`:
 
@@ -193,7 +195,7 @@ GET /.cratis/rehearsals/selectable?purpose=select&rehearsal=Staging
 
 `purpose` is `select` when the caller selects a rehearsal now, and `revalidate` when AuthProxy checks that an earlier selection still holds. That way only real changes are audited. Any other `purpose` gets `400`. The endpoint requires an authenticated caller and is served only when `allow_rehearsal_switching` is on.
 
-Arc for Python does not verify AuthProxy's signed forwarded identity proof. It evaluates the switching policy for every request, also behind AuthProxy. The headers AuthProxy writes after a confirmed selection therefore pass the same check that confirmed them.
+Behind AuthProxy, with [`forwarded_identity`](authorization-and-identity.md#signed-forwarded-identity) configured, Arc trusts only what AuthProxy's signed proof covers. AuthProxy writes `x-cratis-rehearsal`, the overrides and their permission itself after a confirmed selection, and a `v3` proof covers all three. A request runs in the rehearsal the proof covers, with the overrides it covers as far as the proven permission goes. A rehearsal header that no proof covers is refused with `{"refusal": "not-proven"}`, and overrides no proof covers are dropped. AuthProxy strips these headers from the callers' requests.
 
 ## What `/.cratis/me` reports
 

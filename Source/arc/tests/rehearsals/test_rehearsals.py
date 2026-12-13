@@ -368,6 +368,7 @@ async def test_refusals_say_why() -> None:
         "switching-not-allowed",
         "forbidden",
         "not-available",
+        "not-proven",
     ]
     closed, _ = make()
     refused = await resolve_rehearsal(closed, ["Staging"], [], context_of(closed, tester.principal))

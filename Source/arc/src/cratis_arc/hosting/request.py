@@ -76,6 +76,13 @@ def _allowed_severity(headers: Mapping[str, str]) -> int | None:
     return value
 
 
+def _raw_target(connection: HTTPConnection) -> str | None:
+    raw = connection.scope.get("raw_path")
+    if isinstance(raw, bytes):
+        return raw.decode("latin-1")
+    return None
+
+
 async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | AuthenticationFailed:
     """Authenticate, correlate and resolve the tenant and the rehearsal of a request or a WebSocket handshake."""
     headers = {k.lower(): v for k, v in connection.headers.items()}
@@ -89,6 +96,8 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
             query=query,
             path=connection.url.path,
             method=connection.scope.get("method", "GET"),
+            raw_headers=[(k.decode("latin-1"), v.decode("latin-1")) for k, v in connection.headers.raw],
+            raw_target=_raw_target(connection),
         ),
         transformations=arc.claims_transformations,
         roles_providers=arc.roles_providers,
@@ -112,6 +121,7 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
         connection.headers.getlist(REHEARSAL_HEADER),
         connection.headers.getlist(AVAILABILITY_OVERRIDES_HEADER),
         context,
+        result.rehearsal_proof,
     )
     if not await admit(arc, resolution, context, connection.url.path) or resolution.context is None:
         refusal = resolution.refusal.wire if resolution.refusal is not None else "forbidden"

@@ -228,6 +228,9 @@ class RehearsalTrust(enum.Enum):
     """The application lock, the rehearsal's gates and the switching policy allowed the caller."""
     SCOPE = "Scope"
     """Work outside a request entered the rehearsal in code."""
+    PROOF = "Proof"
+    """AuthProxy's verified forwarded identity proof (``v3``) covers the rehearsal and the overrides: AuthProxy
+    confirmed them with the application."""
 
 
 def _cleaned(values: Iterable[str], *, strip_slashes: bool = False) -> tuple[str, ...]:

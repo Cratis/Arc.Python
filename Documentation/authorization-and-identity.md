@@ -48,6 +48,44 @@ arc.add_authentication_handler(
 
 These headers are unsigned, so anyone can send them. Arc trusts them only when `ArcOptions.trust_forwarded_identity_headers` is true, which is the default in Development only. Turn it on in production only behind ingress that strips the headers from client requests. When it is on, Arc adds the handler after yours.
 
+### Signed forwarded identity
+
+Cratis AuthProxy signs the identity it forwards. Configure its audience and keys, and Arc verifies the signature exactly as Arc on .NET does:
+
+```python
+import os
+
+from cratis_arc import Arc, ArcOptions
+from cratis_arc.forwarded_identity import ForwardedIdentityKey, ForwardedIdentityOptions
+
+arc = Arc(
+    "Harbor",
+    options=ArcOptions(
+        forwarded_identity=ForwardedIdentityOptions(
+            audience="harbor",
+            keys=[ForwardedIdentityKey("2026-01", secret_base64=os.environ["FORWARDED_IDENTITY_KEY"])],
+        )
+    ),
+)
+```
+
+| Option | Rule |
+| --- | --- |
+| `audience` | The audience AuthProxy signs for the application: 1 to 128 printable ASCII characters |
+| `keys` | 1 to 8 keys, several while keys rotate. A key id is 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-`; a secret is exactly 32 bytes, standard base64 encoded |
+
+Invalid options raise `InvalidForwardedIdentityConfiguration` when the application is built.
+
+AuthProxy sends `x-cratis-forwarded-identity-signature: v1.<keyId>.<timestamp>.<nonce>.<mac>`. The MAC is HMAC-SHA256 over the audience, the key id, the timestamp, the nonce, the method, the escaped path (without the query) and every covered header: the `x-ms-client-principal*` headers, the tenant header and the token headers. A `v3` envelope also covers `x-cratis-rehearsal`, `x-cratis-availability-overrides` and `x-cratis-availability-override-permission`. Only a `v3` proof lets a request run in a [rehearsal](rehearsals.md#confirming-a-selection-for-authproxy).
+
+- The verifier runs first. A request without a forwarded credential is anonymous to it; one with a credential is authenticated by the signature or refused with `401`. There is no unsigned fallback.
+- An envelope is fresh from 30 seconds ahead to 60 seconds old. Its nonce is accepted once per process.
+- A covered header sent twice, a value with a control or non-ASCII character, or a principal that is not well formed or does not match `x-ms-client-principal-id` is refused.
+- A forward on behalf of another caller (`x-cratis-on-behalf-*`) is not supported and is refused.
+- Rejections are logged as a fixed reason code, never with a header value or a secret.
+
+The published interoperability vectors of Arc on .NET verify. Run the verifier behind an ingress that is the only way in, and keep the keys out of source control.
+
 ### Add what the application knows
 
 Handlers do not combine: the first one that recognizes the request decides who the caller is. The roles your application grants usually come from its own store, not from the credential, so they are added afterwards, whichever handler authenticated the caller. Both steps run once per request, never for an anonymous caller.

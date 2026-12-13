@@ -29,6 +29,7 @@ from .descriptors import (
     describe_query,
     describe_read_model,
 )
+from .forwarded_identity import ForwardedIdentityOptions, SignedForwardedIdentityHandler
 from .identity import (
     DevelopmentHeader,
     DevelopmentTenant,
@@ -82,8 +83,10 @@ class ArcOptions:
             ``Production``.
         introspection: ``"anonymous"``, ``"authenticated"``, or ``False`` to remove the discovery routes.
             ``None`` serves them anonymously in Development and to authenticated callers elsewhere.
-        trust_forwarded_identity_headers: Authenticate from ``x-ms-client-principal`` headers (Azure, Lens). Only
-            behind ingress that strips them from clients. ``None`` trusts them in Development only.
+        trust_forwarded_identity_headers: Authenticate from unsigned ``x-ms-client-principal`` headers (Azure, Lens).
+            Only behind ingress that strips them from clients. ``None`` trusts them in Development only.
+        forwarded_identity: Verify the identity AuthProxy forwards and signs (:class:`ForwardedIdentityOptions`).
+            Behind AuthProxy a request runs in a rehearsal only under its ``v3`` proof.
         correlation_header: The correlation header name.
         query_http_method: ``True`` registers the RFC ``QUERY`` method beside ``GET`` on query routes.
         display_names: How declared ids are shown by the structure and the event model.
@@ -102,6 +105,7 @@ class ArcOptions:
     environment: str = field(default_factory=_environment_from_variables)
     introspection: Literal["anonymous", "authenticated", False] | None = None
     trust_forwarded_identity_headers: bool | None = None
+    forwarded_identity: ForwardedIdentityOptions | None = None
     correlation_header: str = "X-Correlation-ID"
     query_http_method: bool = True
     display_names: DisplayStyle = "pascal_case"
@@ -501,6 +505,16 @@ class Arc:
                 raise RuntimeError(f"Only one identity details provider may exist, found: {names}")
             self.identity_provider = providers[0] if providers else None
 
+        forwarded = self.options.forwarded_identity
+        if forwarded is not None and not any(
+            isinstance(h, SignedForwardedIdentityHandler) for h in self.authentication_handlers
+        ):
+            # First, so a forwarded credential is authenticated by its signature or not at all.
+            tenancy = self.options.tenancy
+            tenant_header = tenancy.header if tenancy.resolver == "header" else None
+            self.authentication_handlers.insert(
+                0, SignedForwardedIdentityHandler(forwarded, tenant_header=tenant_header)
+            )
         if self.options.trusts_forwarded_identity and not any(
             isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
         ):
