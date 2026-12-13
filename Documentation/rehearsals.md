@@ -343,7 +343,50 @@ Chronicle records what a rehearsal or branch removed with its event store data, 
 
 `{database}` is the `database` of the MongoDB integration, `{namespace}` the tenant (`Default` for the default tenant), `{rehearsal}` the rehearsal's lowercased name and `{branch}` the branch's suffix. Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere.
 
-Branches, temporary forks of the event store for simulations, are started through the Chronicle client's `event_store.branches`; Arc does not select them per request and ignores the `x-cratis-branch` header.
+### Branches
+
+A branch is a temporary fork of the event store, for long-running processes and simulations: what is appended to it stays out of production until it is merged. Ask for `Branches` from `cratis_arc_chronicle`, in a command handler, a query, `provide` or a service, to start one with your own id, a lease and tags:
+
+```python
+from datetime import timedelta
+
+from cratis_arc import command
+from cratis_arc_chronicle import Branches
+from cratis_chronicle.branches import BranchLease
+from pydantic import BaseModel
+
+
+@command
+class SimulatePrice(BaseModel):
+    simulation_id: str
+    product_id: str
+    price: float
+
+    async def handle(self, branches: Branches) -> None:
+        lease = BranchLease(duration=timedelta(hours=4), grace_period=timedelta(days=1))
+        branch = await branches.start("Simulation", self.simulation_id, lease, tags=["pricing"])
+        simulation = await branches.event_store_of(branch)
+        await simulation.event_log.append(self.product_id, PriceChanged(self.price))
+```
+
+`Branches` works on the catalog of the tenant's production namespace: `start`, `get`, `get_open`, and for rehearsals `register_rehearsal`, `for_rehearsal` and `merge_rehearsal`. The branch it returns is the Chronicle client's: `renew()` extends the lease, `discard()` ends it, and `merge()` appends its events to its origin. The lease is required; there is no default and no upper limit.
+
+- A branch started while the work runs in a rehearsal is a branch of that rehearsal and sees the rehearsal, not production. Pass `rehearsal=` to start one of another rehearsal.
+- Work that runs in a branch cannot start another branch: Arc raises `BranchCannotStartInABranch`.
+- A branch is never selected by a caller: Arc ignores the `x-cratis-branch` header. Asking for the client's `cratis_chronicle.branches.Branches` gives Arc's `Branches` too.
+
+To work in a branch, enter it. In the block, the `EventStore`, `EventSequence` and `ReadModels` the work resolves, and what its commands append to, are the branch's, and every `Collection[T]` reads the branch's read models through the branch's overlay:
+
+```python
+async def simulated_prices(branches: Branches, prices: Collection[Price], simulation_id: str) -> list[Price]:
+    branch = await branches.get("Simulation", simulation_id)
+    with branches.enter(branch):
+        return await prices.find()
+```
+
+A branch of production reads production as it was when the branch started, at its fork point: production's documents Chronicle last changed after it are left out, and the branch keeps the version it sees of those. A branch of a rehearsal reads the rehearsal as it is now. `branch_read_model_overlay(branch)` gives the overlay to enter with `enter_read_model_overlay` alone, for reading without working in the branch. Entering a branch of another tenant raises `BranchOfAnotherNamespace`. The reactors of a branch's event store run only when they opt in for the branch's name with Chronicle's `@runs_in_branch`, in the branch's origin with the branch entered.
+
+`FakeEventStores` starts branches too: `stores.branches` holds them, a branch's events land in the fake store of its namespace and carry the branch.
 
 ## Auditing
 

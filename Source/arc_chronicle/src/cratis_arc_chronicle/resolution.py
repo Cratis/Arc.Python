@@ -3,7 +3,9 @@
 
 """What command handlers, validators, ``provide`` and queries can ask Chronicle for, by annotation.
 
-* ``EventStore``, ``ReadModels`` and ``EventSequence`` (the event log): of the tenant's namespace.
+* ``EventStore``, ``ReadModels`` and ``EventSequence`` (the event log): of the tenant's namespace, in a rehearsal the
+  rehearsal's and in an entered branch the branch's.
+* :class:`~cratis_arc_chronicle.Branches` (or the client's ``Branches``): the branches of the tenant's namespace.
 * A read model class built by a reducer or projection (or declared with Chronicle's ``@read_model``), in a command:
   the instance for the command's event source id, read from the tenant's namespace. Annotate it ``Book | None`` and
   reject the command when it is ``None``; a non-optional read model that does not exist fails the command with
@@ -19,11 +21,13 @@ from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 from cratis_arc import ArcContext, Services
 from cratis_arc.services import Deferred, UnresolvedDependencyError
 from cratis_chronicle import EventSequence, EventStore
+from cratis_chronicle.branches import Branches as ChronicleBranches
 from cratis_chronicle.projections import registered_projections
 from cratis_chronicle.read_models import ReadModels
 from cratis_chronicle.reducers import registered_reducers
 
 from .appending import event_source_id_for
+from .branches import Branches
 
 if TYPE_CHECKING:
     from .extension import Chronicle
@@ -71,6 +75,8 @@ def resolve(chronicle: Chronicle, annotation: Any, context: ArcContext) -> Any:
         return Deferred(lambda: _attribute(chronicle, context, "read_models"))
     if annotation is EventSequence:
         return Deferred(lambda: _attribute(chronicle, context, "event_log"))
+    if annotation is Branches or annotation is ChronicleBranches:
+        return Branches(chronicle, context)
     read_model, optional = _optional(annotation)
     if not is_chronicle_read_model(read_model):
         return Services.NOT_RESOLVED

@@ -158,7 +158,7 @@ policy. Changing the naming of a database in use is a data migration.
 
 In a [rehearsal](rehearsals.md#read-models-in-a-rehearsal), a `Collection[T]` reads the rehearsal's read models, `{collection}~{rehearsal}`, on top of production's, less what the rehearsal removed. Writes go to production's collection. Outside a request, `mongodb.collection(Author, rehearsal="Staging")` reads through a rehearsal.
 
-A `Collection[T]` or `Database` Arc gives the work reads through the overlay current at each read, `current_read_model_overlay()`: one entered with `enter_read_model_overlay(...)`, such as a branch's, otherwise the rehearsal the work runs in. Any `ReadModelOverlay` can also be given directly:
+A `Collection[T]` or `Database` Arc gives the work reads through the overlay current at each read, `current_read_model_overlay()`: one entered with `enter_read_model_overlay(...)`, such as a [branch's](rehearsals.md#branches), otherwise the rehearsal the work runs in. Any `ReadModelOverlay` can also be given directly:
 
 ```python
 from cratis_arc.rehearsals import ReadModelOverlay

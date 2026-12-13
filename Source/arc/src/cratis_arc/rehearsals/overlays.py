@@ -43,6 +43,7 @@ __all__ = [
     "branch_suffix_for",
     "current_read_model_overlay",
     "enter_read_model_overlay",
+    "enter_read_model_overlay_in",
     "entered_read_model_overlay",
 ]
 
@@ -186,6 +187,12 @@ def enter_read_model_overlay(overlay: ReadModelOverlay) -> Iterator[ReadModelOve
         yield overlay
     finally:
         _entered.reset(token)
+
+
+def enter_read_model_overlay_in(context: contextvars.Context, overlay: ReadModelOverlay) -> None:
+    """Enter ``overlay`` for everything that runs in ``context``, a detached context such as
+    :func:`~cratis_arc.rehearsals.detached_context` gives, for work that outlives the block it is started in."""
+    context.run(_entered.set, overlay)
 
 
 def current_read_model_overlay(context: ArcContext | None = None) -> ReadModelOverlay:

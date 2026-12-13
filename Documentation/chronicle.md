@@ -88,8 +88,8 @@ A command handler, a validator, a `validate` method or `provide` can take a read
 tenant's namespace. Declare it optional (`BookLoans | None`) and reject the command when it is `None`; a required read
 model that does not exist fails the command with `dependencyUnavailable`.
 
-Commands and queries can also take `cratis_chronicle.EventStore`, `cratis_chronicle.EventSequence` (the event log) or
-`cratis_chronicle.read_models.ReadModels`, scoped to the tenant's namespace:
+Commands and queries can also take `cratis_chronicle.EventStore`, `cratis_chronicle.EventSequence` (the event log),
+`cratis_chronicle.read_models.ReadModels`, scoped to the tenant's namespace, or `cratis_arc_chronicle.Branches`:
 
 ```python
 @query
@@ -103,6 +103,8 @@ a read model yet.
 ## Rehearsals
 
 Work in a [rehearsal](rehearsals.md#data-in-a-rehearsal) appends to the rehearsal's event store, `{namespace}~{rehearsal}`, never to production's. Arc registers the declared rehearsals with Chronicle with their merge setting, and runs the reactors of a rehearsal's event store in the rehearsal, so they resolve its configuration. `FakeEventStores` keeps a rehearsal's events in the store of its namespace and records the registrations in `registered_rehearsals`.
+
+Ask for `Branches` to start, find and enter [branches](rehearsals.md#branches) of the tenant's event store. In an entered branch, the work's event store, event log and read models are the branch's.
 
 ## Event model
 
