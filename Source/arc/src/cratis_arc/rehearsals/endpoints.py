@@ -1,11 +1,15 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""``GET /.cratis/rehearsals/selectable``: AuthProxy confirms a selection with the caller's identity.
+"""The rehearsal endpoints: the listing and the confirmation AuthProxy calls.
 
-``?purpose=select|revalidate[&rehearsal=<Name>]`` answers ``{"rehearsals": [...], "overridePermission": "..."}``.
-It requires an authenticated caller and is served only when rehearsal switching or an override permission is on.
-``purpose`` lets the application audit only real changes: a confirmed or refused selection, a refused revalidation.
+``GET /.cratis/rehearsals`` lists the declared rehearsals with the caller's ``access`` to each: ``selectable``,
+``not-available`` (ask the operator) or ``forbidden`` (ask the application owner).
+
+``GET /.cratis/rehearsals/selectable?purpose=select|revalidate[&rehearsal=<Name>]`` answers
+``{"rehearsals": [...], "overridePermission": "..."}``, with ``refusal`` when the caller may not select the rehearsal
+it asks about. It requires an authenticated caller and is served only when rehearsal switching is on. ``purpose`` lets
+the application audit only real changes: a confirmed or refused selection, a refused revalidation.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from ..auditing import AuditAction, AuditRecord, record_audit
 from .model import is_valid_rehearsal_name
-from .switching import SelectableRehearsals, is_selection_offered, selectable_rehearsals
+from .switching import SelectableRehearsals, access_to, is_selection_offered, selectable_rehearsals
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -23,12 +27,18 @@ if TYPE_CHECKING:
     from ..context import ArcContext
     from ..hosting.asgi import ArcHost
 
-__all__ = ["LIST_ROUTE", "SELECTABLE_ROUTE", "audit_selection", "selectable_route"]
+__all__ = ["LIST_ROUTE", "SELECTABLE_ROUTE", "audit_selection", "list_rehearsals", "selectable_route"]
 
 LIST_ROUTE = "/.cratis/rehearsals"
 SELECTABLE_ROUTE = "/.cratis/rehearsals/selectable"
 PURPOSES = ("select", "revalidate")
 NO_STORE = {"Cache-Control": "no-store, private", "Vary": "cookie"}
+FORBIDDEN = "forbidden"
+
+
+async def list_rehearsals(context: ArcContext) -> list[dict[str, object]]:
+    """The declared rehearsals, their presets and whether the caller may select each."""
+    return [rehearsal.to_wire(await access_to(context.arc, context, rehearsal)) for rehearsal in context.arc.rehearsals]
 
 
 async def audit_selection(
@@ -55,6 +65,7 @@ async def audit_selection(
             # Only a valid name is recorded, so a caller cannot write arbitrary text into the audit trail.
             requested if is_valid_rehearsal_name(requested) else None,
             selectable.override_permission.value,
+            None if confirmed else (selectable.refusal or FORBIDDEN),
         ),
     )
 
@@ -72,6 +83,7 @@ async def selectable_route(request: Request, host: ArcHost) -> Response | None:
     purpose = request.query_params.get("purpose")
     if purpose not in PURPOSES:
         return Response(status_code=400, headers=NO_STORE)
-    selectable = await selectable_rehearsals(host.arc, context.principal)
-    await audit_selection(context, purpose, request.query_params.get("rehearsal"), selectable)
+    requested = request.query_params.get("rehearsal")
+    selectable = await selectable_rehearsals(host.arc, context, requested)
+    await audit_selection(context, purpose, requested, selectable)
     return host.json(context, request, 200, selectable.to_wire(), **NO_STORE)

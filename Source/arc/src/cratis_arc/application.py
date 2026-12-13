@@ -43,8 +43,8 @@ from .naming import DisplayStyle
 from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
-from .rehearsals.model import Rehearsal, RehearsalContext, Rehearsals, RehearsalTrust
-from .rehearsals.switching import RolesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
+from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
+from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
 from .responses import ResponseValueHandler
 from .services import Services
 from .tenancy import TenancyOptions
@@ -295,9 +295,31 @@ class Arc:
     # -- rehearsals ---------------------------------------------------------------------------------------------
 
     def with_rehearsal(
-        self, name: str, *, description: str = "", grants: Iterable[str] = (), suspends: Iterable[str] = ()
+        self,
+        name: str,
+        *,
+        description: str = "",
+        grants: Iterable[str] = (),
+        suspends: Iterable[str] = (),
+        available_for: str | Sequence[str] | None = None,
+        available: Mapping[str, Any] | Sequence[Any] | None = None,
+        authorize: str | Callable[..., Any] | None = None,
+        overrides: RehearsalOverrides | None = None,
     ) -> Arc:
-        """Declare a rehearsal: a stage inside the production deployment a caller may select per request.
+        """Declare a rehearsal: a stage inside the production deployment a caller may select per request::
+
+            arc.with_rehearsal(
+                "Staging",
+                available_for="Rehearsers",
+                authorize="RehearsalUsers",
+                overrides=RehearsalOverrides.allow("narrow", available_for="Testers", authorize="RehearsalUsers"),
+                grants=["Preview"],
+                suspends=["Payments/Settlement"],
+            )
+
+        Outside Development a caller may select it when the application allows rehearsal switching, the rehearsal
+        is available to the caller and the caller satisfies its policy. With neither ``available_for``/``available``
+        nor ``authorize``, nobody may select it outside Development.
 
         Args:
             name: A letter, then up to 31 letters, digits or dashes; unique without regard to case; not
@@ -305,23 +327,52 @@ class Arc:
             description: What the rehearsal is for, shown by tooling.
             grants: Audiences every caller holds while in the rehearsal.
             suspends: Module, feature or slice paths suspended in the rehearsal; never overridable.
+            available_for: Audiences of which the caller must hold one to select it. The caller's audiences are
+                evaluated as in production, so neither ``grants`` nor rehearsal-level grants count.
+            available: Further availability gates, every one of which must hold: expressions such as
+                ``gate_of(not_="Suspended", when=...)`` from :mod:`cratis_arc.availability`.
+            authorize: The policy the caller must satisfy: the name of a policy added with :meth:`add_policy`, or a
+                policy ``(context) -> bool | str | None``.
+            overrides: Who may override availability inside the rehearsal and how far:
+                :meth:`RehearsalOverrides.allow`. Without it, nobody may outside Development.
 
         Raises:
             InvalidRehearsalName: The name is not valid or is reserved.
             DuplicateRehearsal: A rehearsal with the same name is declared.
         """
-        self.rehearsals.add(Rehearsal.declare(name, description=description, grants=grants, suspends=suspends))
+        self.rehearsals.add(
+            Rehearsal.declare(
+                name,
+                description=description,
+                grants=grants,
+                suspends=suspends,
+                available_for=available_for,
+                available=available,
+                authorize=authorize,
+                overrides=overrides,
+            )
+        )
+        return self
+
+    def add_policy(self, name: str, policy: Callable[..., Any]) -> Arc:
+        """Add an authorization policy by name, ``(context) -> bool | str | None``, for what refers to a policy by
+        name, such as a rehearsal's ``authorize``."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A policy needs a name")
+        if not callable(policy):
+            raise TypeError(f"A policy is callable, got {policy!r}")
+        self.authorization.policies[name.strip()] = policy
         return self
 
     @property
     def switching_policy(self) -> SwitchingPolicy:
-        """The switching policy: the one set with :meth:`use_switching_policy`, else the roles in
-        ``options.switching``."""
-        return self._switching_policy or RolesSwitchingPolicy(self.options.switching)
+        """The switching policy: the one set with :meth:`use_switching_policy`, else the gates each rehearsal
+        declares (:class:`~cratis_arc.rehearsals.GatesSwitchingPolicy`)."""
+        return self._switching_policy or GatesSwitchingPolicy(self)
 
     def use_switching_policy(self, policy: SwitchingPolicy) -> Arc:
-        """Decide who may select a rehearsal and how far a caller may override availability. The application lock,
-        ``options.switching.allow_rehearsal_switching``, is checked before the policy is asked."""
+        """Decide who may select a rehearsal and how far a caller may override availability inside one. The
+        application lock, ``options.switching.allow_rehearsal_switching``, is checked before the policy is asked."""
         self._switching_policy = policy
         return self
 

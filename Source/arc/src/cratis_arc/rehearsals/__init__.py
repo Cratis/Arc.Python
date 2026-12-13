@@ -6,8 +6,8 @@
 The application declares them, a caller selects one per request with ``x-cratis-rehearsal``, and every request runs
 in production unless it asks for a rehearsal::
 
-    arc.with_rehearsal("Staging", description="Against partners' test systems", grants=["Preview"],
-                       suspends=["Payments/Settlement"])
+    arc.with_rehearsal("Staging", description="Against partners' test systems", available_for="Rehearsers",
+                       authorize="RehearsalUsers", grants=["Preview"], suspends=["Payments/Settlement"])
 
 A rehearsal has its own configuration (``rehearsals:<Name>:<key>``, falling back to production) and an availability
 preset (audiences it grants, parts it suspends), on top of which a caller may send availability overrides.
@@ -21,7 +21,10 @@ from .model import (
     InvalidRehearsalName,
     OverridePermission,
     Rehearsal,
+    RehearsalAccess,
     RehearsalContext,
+    RehearsalGates,
+    RehearsalOverrides,
     Rehearsals,
     RehearsalTrust,
     is_valid_rehearsal_name,
@@ -38,7 +41,7 @@ from .resolution import (
     resolve_rehearsal,
 )
 from .switching import (
-    RolesSwitchingPolicy,
+    GatesSwitchingPolicy,
     SelectableRehearsals,
     SwitchingOptions,
     SwitchingPolicy,
@@ -56,17 +59,20 @@ __all__ = [
     "REHEARSAL_HEADER",
     "RESERVED_NAMES",
     "DuplicateRehearsal",
+    "GatesSwitchingPolicy",
     "InvalidRehearsalName",
     "OverridePermission",
     "PerRehearsal",
     "Rehearsal",
+    "RehearsalAccess",
     "RehearsalConfiguration",
     "RehearsalContext",
+    "RehearsalGates",
+    "RehearsalOverrides",
     "RehearsalRefusal",
     "RehearsalResolution",
     "RehearsalTrust",
     "Rehearsals",
-    "RolesSwitchingPolicy",
     "SelectableRehearsals",
     "SwitchingOptions",
     "SwitchingPolicy",

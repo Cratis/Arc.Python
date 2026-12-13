@@ -19,11 +19,16 @@ The word "environment" is deliberately not used. It names a deployment target, w
 
 ```python
 from cratis_arc import Arc
+from cratis_arc.rehearsals import RehearsalOverrides
 
 arc = Arc("Harbor", packages=["harbor"])
+arc.add_policy("RehearsalUsers", lambda principal: principal.is_in_role("Tester") or principal.is_in_role("Developer"))
 arc.with_rehearsal(
     "Staging",
     description="Against partners' test systems",
+    available_for="Rehearsers",
+    authorize="RehearsalUsers",
+    overrides=RehearsalOverrides.allow("narrow", available_for="Testers", authorize="RehearsalUsers"),
     grants=["Preview"],
     suspends=["Payments/Settlement"],
 )
@@ -33,16 +38,26 @@ arc.with_rehearsal(
 | --- | --- |
 | `name` | Starts with a letter, followed by up to 31 letters, digits or dashes. Unique without regard to case. `Production` and `Main` are reserved |
 | `description` | What the rehearsal is for, shown by tooling |
+| `available_for` | Audiences of which a caller must hold one to select the rehearsal. See [Who may select a rehearsal](#who-may-select-a-rehearsal) |
+| `available` | Further [availability gates](availability.md), every one of which must hold, such as `gate_of(not_="Contractors")` |
+| `authorize` | The policy a caller must satisfy to select the rehearsal: the name of a policy added with `arc.add_policy`, or a policy itself |
+| `overrides` | Who may [override availability](#availability-overrides-inside-a-rehearsal) inside the rehearsal, and how far |
 | `grants` | Audiences every caller holds while in the rehearsal, on top of their real grants |
 | `suspends` | Module, feature or slice paths suspended in the rehearsal. A suspension can never be overridden |
 
 An invalid or reserved name raises `InvalidRehearsalName`, and a second rehearsal with the same name raises `DuplicateRehearsal`, when it is declared.
 
-`GET /.cratis/rehearsals` lists the declared rehearsals for tooling. It is a [discovery route](introspection.md): anonymous in Development, and for authenticated callers elsewhere.
+`GET /.cratis/rehearsals` lists the declared rehearsals for tooling, with the caller's `access` to each. It is a [discovery route](introspection.md): anonymous in Development, and for authenticated callers elsewhere.
 
 ```json
-[{"name": "Staging", "description": "Against partners' test systems", "grants": ["Preview"], "suspends": ["Payments/Settlement"]}]
+[{"name": "Staging", "description": "Against partners' test systems", "grants": ["Preview"], "suspends": ["Payments/Settlement"], "access": "not-available"}]
 ```
+
+| `access` | Meaning | Who to ask |
+| --- | --- | --- |
+| `selectable` | The caller may select the rehearsal | |
+| `not-available` | The rehearsal is not available to the caller: the caller holds none of its audiences | The operator, who grants audiences |
+| `forbidden` | The caller does not satisfy the rehearsal's policy, the rehearsal declares no gate, or the application does not allow rehearsal switching | The application owner |
 
 ## How a request runs in a rehearsal
 
@@ -51,9 +66,20 @@ A request asks for a rehearsal with the `x-cratis-rehearsal` header. Arc resolve
 | Host | What Arc accepts |
 | --- | --- |
 | Development | The header as sent, so tooling such as Lens can select a rehearsal |
-| Any other environment | The header when `allow_rehearsal_switching` is on and the switching policy allows the caller |
+| Any other environment | The header when `allow_rehearsal_switching` is on and the caller [may select the rehearsal](#who-may-select-a-rehearsal) |
 
-A request that asks for a rehearsal it may not use is refused with `403 Forbidden`, and a WebSocket handshake is closed with `1008`. It is never silently run in production instead. The header must be sent once, with a declared name; the name is matched without regard to case. The `x-cratis-branch` header is never read.
+A request that asks for a rehearsal it may not use is refused with `403 Forbidden` and a body that says why. A WebSocket handshake is closed with `1008`. The request is never silently run in production instead. The header must be sent once, with a declared name; the name is matched without regard to case. The `x-cratis-branch` header is never read.
+
+```json
+{"refusal": "not-available"}
+```
+
+| `refusal` | Why |
+| --- | --- |
+| `not-available` | The rehearsal is not available to the caller. Ask the operator |
+| `forbidden` | The caller does not satisfy the rehearsal's policy, or the rehearsal declares no gate. Ask the application owner |
+| `switching-not-allowed` | The application does not allow rehearsal switching |
+| `undeclared` | No rehearsal of that name is declared, or the header is malformed |
 
 Code reads the rehearsal from the context, or asks for a `RehearsalContext`:
 
@@ -87,43 +113,65 @@ Switching is off by default, so production is safe until the application opens i
 from cratis_arc import Arc, ArcOptions
 from cratis_arc.rehearsals import SwitchingOptions
 
-arc = Arc(
-    "Harbor",
-    options=ArcOptions(
-        switching=SwitchingOptions(
-            allow_rehearsal_switching=True, rehearsal_roles=["Tester"], override_permission="narrow"
-        )
-    ),
-)
+arc = Arc("Harbor", options=ArcOptions(switching=SwitchingOptions(allow_rehearsal_switching=True)))
 ```
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `allow_tenant_switching` | `False` | Callers may switch between the tenants they belong to; reported by `/.cratis/me` |
 | `allow_rehearsal_switching` | `False` | Callers may select a declared rehearsal: the application lock |
-| `rehearsal_roles` | empty | Roles a caller needs to select a rehearsal, as a list or comma-separated. Empty lets every authenticated caller select one |
-| `override_permission` | `"none"` | How far callers may [override availability](availability.md#rehearsal-presets-and-availability-overrides): `"none"`, `"narrow"` (switch off only) or `"widen"` (switch on and off) |
-| `override_roles` | empty | Roles a caller needs to get `override_permission`. Empty gives it to every authenticated caller |
 
-Anonymous callers can never select a rehearsal or override availability outside Development.
+Who may select each rehearsal, and who may override availability inside it, is declared on the rehearsal.
 
-For a decision the settings cannot express, give Arc your own policy. It has two methods, each sync or async. Arc checks the application lock, `allow_rehearsal_switching`, before it asks the policy:
+## Who may select a rehearsal
+
+Selecting a rehearsal is gated the way commands and queries are: availability first ("is it there for you"), then authorization ("are you allowed"). Outside Development a caller may select a rehearsal when all of these hold:
+
+1. The application allows rehearsal switching: `allow_rehearsal_switching`.
+2. Behind AuthProxy, its operator lock is open.
+3. The rehearsal is available to the caller: `available_for` and `available`.
+4. The caller satisfies the rehearsal's policy: `authorize`.
+
+The caller's audiences are evaluated as in production: tenant, user and system grants only. Neither the rehearsal's own `grants` nor audiences granted at the rehearsal level count, so a rehearsal cannot grant access to itself. Availability needs the [availability extension](availability.md); without it, a rehearsal that is available for audiences is available to nobody.
+
+| Declared | Who may select the rehearsal outside Development |
+| --- | --- |
+| Neither availability nor `authorize` | Nobody |
+| Availability only | Authenticated callers it is available to |
+| `authorize` only | Callers who satisfy the policy |
+| Both | Authenticated callers it is available to who also satisfy the policy |
+
+A policy is the same kind of policy [commands and queries use](authorization-and-identity.md): it returns `True` to allow, and `False` or a reason to deny. It can ask for the `Principal`, the `ArcContext` or the `Rehearsal`. It runs in production. A policy name that is not added, or a policy that raises, allows nobody and is logged.
+
+For a decision the declarations cannot express, give Arc your own switching policy. It has two methods, each sync or async. Arc checks the application lock, `allow_rehearsal_switching`, before it asks the policy:
 
 ```python
-from cratis_arc import Principal
-from cratis_arc.rehearsals import OverridePermission, Rehearsal
+from cratis_arc import ArcContext
+from cratis_arc.rehearsals import OverridePermission, Rehearsal, RehearsalAccess
 
 
 class Testers:
-    def can_select_rehearsal(self, principal: Principal, rehearsal: Rehearsal) -> bool:
-        return principal.is_in_role("Tester") and rehearsal.name == "Staging"
+    def access_to(self, context: ArcContext, rehearsal: Rehearsal) -> RehearsalAccess:
+        if context.principal.is_in_role("Tester") and rehearsal.name == "Staging":
+            return RehearsalAccess.SELECTABLE
+        return RehearsalAccess.FORBIDDEN
 
-    def override_permission_for(self, principal: Principal) -> OverridePermission:
+    def override_permission_for(self, context: ArcContext, rehearsal: Rehearsal) -> OverridePermission:
         return OverridePermission.NARROW
 
 
 arc.use_switching_policy(Testers())
 ```
+
+## Availability overrides inside a rehearsal
+
+A caller can [override availability](availability.md#rehearsal-presets-and-availability-overrides) for its own requests: switch parts and audiences off (`narrow`) or on and off (`widen`). Outside Development, overrides are only possible inside a rehearsal that declares them, for callers who pass its gates. Production always runs as declared, and overrides sent with a production request are dropped.
+
+```python
+RehearsalOverrides.allow("narrow", available_for="Testers", authorize="RehearsalUsers")
+```
+
+The override gates work like the rehearsal's own: availability evaluated as in production, then the policy, and with neither nobody gets the permission. In Development every caller may override both ways, with or without a rehearsal.
 
 ## Confirming a selection for AuthProxy
 
@@ -137,7 +185,13 @@ GET /.cratis/rehearsals/selectable?purpose=select&rehearsal=Staging
 {"rehearsals": ["Staging"], "overridePermission": "narrow"}
 ```
 
-`purpose` is `select` when the caller selects a rehearsal now, and `revalidate` when AuthProxy checks that an earlier selection still holds. That way only real changes are audited. Any other `purpose` gets `400`. The endpoint requires an authenticated caller and is served only when `allow_rehearsal_switching` is on or `override_permission` is not `none`.
+`rehearsals` lists every rehearsal the caller may select. `overridePermission` is the caller's permission inside the rehearsal named in `rehearsal`, and `none` without one. When the caller may not select that rehearsal, the answer says why in `refusal`, with the values of a [refused request](#how-a-request-runs-in-a-rehearsal):
+
+```json
+{"rehearsals": [], "overridePermission": "none", "refusal": "not-available"}
+```
+
+`purpose` is `select` when the caller selects a rehearsal now, and `revalidate` when AuthProxy checks that an earlier selection still holds. That way only real changes are audited. Any other `purpose` gets `400`. The endpoint requires an authenticated caller and is served only when `allow_rehearsal_switching` is on.
 
 Arc for Python does not verify AuthProxy's signed forwarded identity proof. It evaluates the switching policy for every request, also behind AuthProxy. The headers AuthProxy writes after a confirmed selection therefore pass the same check that confirmed them.
 
@@ -155,7 +209,7 @@ Arc for Python does not verify AuthProxy's signed forwarded identity proof. It e
 | `switching.tenant` | `selectable` in Development or with `allow_tenant_switching`, otherwise `fixed` |
 | `switching.rehearsal` | `fixed` when no rehearsal is declared. `selectable` when the caller may select one, which is always so in Development. Otherwise `not-allowed` |
 | `switching.user` | `selectable` in Development only. User switching is never possible elsewhere |
-| `switching.overrides` | The caller's override permission: `none`, `narrow` or `widen`. Always `widen` in Development |
+| `switching.overrides` | The caller's override permission in the current rehearsal: `none`, `narrow` or `widen`. `none` in production, and always `widen` in Development |
 
 Arc does not serve `/.cratis/switching`: AuthProxy answers it. A tool that gets `404` there knows it reaches the application directly.
 
@@ -211,15 +265,15 @@ Switching what a request runs in is audited. Arc records through its audit:
 | Action | Event id | When |
 | --- | --- | --- |
 | `RehearsalSelectionConfirmed` | 9100 | AuthProxy confirms a selection with `purpose=select` and the caller may select the rehearsal |
-| `RehearsalSelectionRefused` | 9101 | AuthProxy confirms a selection with `purpose=select` and the caller may not |
-| `RehearsalRevalidationRefused` | 9102 | AuthProxy revalidates an earlier selection with `purpose=revalidate` and it no longer holds |
+| `RehearsalSelectionRefused` | 9101 | AuthProxy confirms a selection with `purpose=select` and the caller may not, or an authenticated caller's request asks for a rehearsal it may not select. The record carries the `refusal` |
+| `RehearsalRevalidationRefused` | 9102 | AuthProxy revalidates an earlier selection with `purpose=revalidate` and it no longer holds. The record carries the `refusal` |
 | `TenantSelectionConfirmed`, `TenantSelectionRefused`, `TenantRevalidationRefused` | 9103–9105 | Recorded by a host that confirms tenant selections; Arc for Python does not |
 | `NonDefaultContextAccepted` | 9106 | A request runs in a rehearsal, accepted in Development or through the switching policy |
 | `AvailabilityOverridesUsed` | 9107 | A request carries availability overrides the caller may apply |
 
-Revalidations that still hold are not audited, so only real changes appear. Only a valid rehearsal name is recorded, so a caller cannot write arbitrary text into the trail. A failure to record is logged and never fails the request.
+Revalidations that still hold are not audited, so only real changes appear. Only a valid rehearsal name is recorded, and refused requests of anonymous callers or with a malformed header are not recorded, so a caller cannot write arbitrary text into the trail. A failure to record is logged and never fails the request.
 
-The default, `LoggingAudit`, writes a log entry in the `audit` logger at information level. The entry has the action's event id and the record's fields as `extra` attributes. With OpenTelemetry installed, it also adds a `cratis.audit` event to the current span. Every request span is tagged with `cratis.tenant`, `cratis.rehearsal` (absent for production) and `cratis.selection.elevated` (`true` in a rehearsal or with overrides).
+The default, `LoggingAudit`, writes a log entry in the `audit` logger at information level. The entry has the action's event id and the record's fields as `extra` attributes. With OpenTelemetry installed, it also adds a `cratis.audit` event to the current span, with `cratis.audit.refusal` for a refusal. Every request span is tagged with `cratis.tenant`, `cratis.rehearsal` (absent for production) and `cratis.selection.elevated` (`true` in a rehearsal or with overrides).
 
 The [Chronicle integration](chronicle.md#options) also appends an event per action, named like the action, to the event log of the tenant's production namespace. The caller is the event source. Register your own audit with `arc.use_audit(...)`; it has one method, `record(record: AuditRecord)`, sync or async.
 

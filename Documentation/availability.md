@@ -195,7 +195,7 @@ Overrides belong to one caller and travel with every request in the `x-cratis-av
 | `narrow` | Audiences and parts can be switched off, never on |
 | `widen` | Audiences and parts can be switched on and off |
 
-In Development a caller may widen. Elsewhere the [switching settings](rehearsals.md#switching-settings) decide. Overrides that cannot be decoded, are encoded against another manifest version, or exceed the permission are dropped and logged. They never fail the request.
+In Development a caller may widen. Elsewhere overrides are only possible inside a rehearsal that [declares them](rehearsals.md#availability-overrides-inside-a-rehearsal), for the callers it lets use them; production always runs as declared. Overrides that cannot be decoded, are encoded against another manifest version, or exceed the permission are dropped and logged. They never fail the request.
 
 ### The override encoding
 

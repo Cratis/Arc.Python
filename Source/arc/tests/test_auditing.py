@@ -46,12 +46,16 @@ def test_the_default_writes_a_structured_entry_in_the_audit_logger(
     caplog: pytest.LogCaptureFixture, span: Span
 ) -> None:
     caplog.set_level(logging.INFO, logger="audit")
-    LoggingAudit().record(AuditRecord(AuditAction.REHEARSAL_SELECTION_REFUSED, "ada", "acme", "Staging", "none"))
+    LoggingAudit().record(
+        AuditRecord(AuditAction.REHEARSAL_SELECTION_REFUSED, "ada", "acme", "Staging", "none", "not-available")
+    )
     entry = next(r for r in caplog.records if r.name == "audit")
     assert entry.levelno == logging.INFO
     assert (
-        entry.getMessage() == "Audit RehearsalSelectionRefused: subject 'ada', tenant 'acme', rehearsal 'Staging', none"
+        entry.getMessage() == "Audit RehearsalSelectionRefused: subject 'ada', tenant 'acme', rehearsal 'Staging', "
+        "refusal 'not-available', none"
     )
+    assert entry.audit_refusal == "not-available"  # type: ignore[attr-defined]
     assert (entry.event_id, entry.audit_action, entry.audit_rehearsal) == (  # type: ignore[attr-defined]
         9101,
         "RehearsalSelectionRefused",
@@ -64,6 +68,7 @@ def test_the_default_writes_a_structured_entry_in_the_audit_logger(
                 "cratis.audit.action": "RehearsalSelectionRefused",
                 "cratis.tenant": "acme",
                 "cratis.rehearsal": "Staging",
+                "cratis.audit.refusal": "not-available",
             },
         )
     ]

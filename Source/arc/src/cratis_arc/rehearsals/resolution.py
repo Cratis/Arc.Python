@@ -7,11 +7,12 @@ A request asks for a rehearsal with ``x-cratis-rehearsal`` and carries its avail
 ``x-cratis-availability-overrides``:
 
 * a Development host accepts both as sent, with the ``widen`` override permission;
-* any other host accepts a rehearsal when the application allows rehearsal switching and its switching policy allows
-  the caller, and applies the overrides as far as the policy's override permission goes.
+* any other host accepts a rehearsal when the application allows rehearsal switching, the rehearsal is available to
+  the caller and the caller satisfies its policy. Overrides apply only inside a rehearsal that lets the caller use
+  them, as far as its permission goes; production always runs as declared.
 
-A rehearsal that is not allowed is refused with ``403``; it is never silently run in production. The
-``x-cratis-branch`` header is never read.
+A rehearsal that is not allowed is refused with ``403`` and a body saying why (``{"refusal": "not-available"}``);
+it is never silently run in production. The ``x-cratis-branch`` header is never read.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING
 
 from ..auditing import AuditAction, AuditRecord, record_audit, tag_request
 from .model import PRODUCTION, OverridePermission, RehearsalContext, RehearsalTrust, is_valid_rehearsal_name
-from .switching import can_select, override_permission_for
+from .switching import override_permission_in, refusal_for
 
 if TYPE_CHECKING:
     from ..application import Arc
@@ -57,7 +58,8 @@ AVAILABILITY_OVERRIDE_PERMISSION_HEADER = "x-cratis-availability-override-permis
 
 
 class RehearsalRefusal(enum.Enum):
-    """Why the rehearsal of a request was refused."""
+    """Why the rehearsal of a request was refused. :attr:`wire` is what the ``403`` body and the confirmation
+    endpoint say."""
 
     MALFORMED = "Malformed"
     """The header is sent more than once or is not a valid rehearsal name."""
@@ -66,7 +68,25 @@ class RehearsalRefusal(enum.Enum):
     SWITCHING_NOT_ALLOWED = "SwitchingNotAllowed"
     """The application lock, ``allow_rehearsal_switching``, is closed."""
     NOT_PERMITTED = "NotPermitted"
-    """The switching policy does not allow the caller."""
+    """The caller does not satisfy the rehearsal's policy, or the rehearsal declares no gate: ask the application
+    owner."""
+    NOT_AVAILABLE = "NotAvailable"
+    """The rehearsal is not available to the caller: ask the operator."""
+
+    @property
+    def wire(self) -> str:
+        """``not-available``, ``forbidden``, ``switching-not-allowed`` or ``undeclared`` (also for a malformed
+        header)."""
+        return _WIRE[self]
+
+
+_WIRE = {
+    RehearsalRefusal.MALFORMED: "undeclared",
+    RehearsalRefusal.UNDECLARED: "undeclared",
+    RehearsalRefusal.SWITCHING_NOT_ALLOWED: "switching-not-allowed",
+    RehearsalRefusal.NOT_PERMITTED: "forbidden",
+    RehearsalRefusal.NOT_AVAILABLE: "not-available",
+}
 
 
 @dataclass(frozen=True)
@@ -114,10 +134,11 @@ def _accept(
 
 
 async def resolve_rehearsal(
-    arc: Arc, rehearsal_values: Sequence[str], override_values: Sequence[str], principal: Principal
+    arc: Arc, rehearsal_values: Sequence[str], override_values: Sequence[str], context: ArcContext
 ) -> RehearsalResolution:
     """Resolve what a request runs in from the values of its ``x-cratis-rehearsal`` and
-    ``x-cratis-availability-overrides`` headers (every value, as sent) and its authenticated caller."""
+    ``x-cratis-availability-overrides`` headers (every value, as sent) and its context: the authenticated caller and
+    the tenant, still in production."""
     requested, malformed = _read(rehearsal_values)
     overrides, overrides_malformed = _read(override_values)
     if overrides_malformed:
@@ -130,18 +151,18 @@ async def resolve_rehearsal(
             arc, requested, overrides, OverridePermission.WIDEN, RehearsalTrust.DEVELOPMENT, overrides_malformed
         )
 
-    permission = await override_permission_for(arc, principal)
     if requested is None:
-        trust = RehearsalTrust.DEFAULT if overrides is None else RehearsalTrust.POLICY
-        return _accept(arc, None, overrides, permission, trust, overrides_malformed)
+        # Production always runs as declared: overrides are only possible inside a rehearsal.
+        dropped = overrides is not None or overrides_malformed
+        return _accept(arc, None, None, OverridePermission.NONE, RehearsalTrust.DEFAULT, dropped)
 
     rehearsal = arc.rehearsals.get(requested)
     if rehearsal is None:
         return RehearsalResolution(refusal=RehearsalRefusal.UNDECLARED, requested=requested)
-    if not arc.options.switching.allow_rehearsal_switching:
-        return RehearsalResolution(refusal=RehearsalRefusal.SWITCHING_NOT_ALLOWED, requested=requested)
-    if not await can_select(arc, principal, rehearsal):
-        return RehearsalResolution(refusal=RehearsalRefusal.NOT_PERMITTED, requested=requested)
+    refusal = await refusal_for(arc, context, rehearsal)
+    if refusal is not None:
+        return RehearsalResolution(refusal=refusal, requested=requested)
+    permission = await override_permission_in(arc, context, rehearsal)
     return _accept(arc, rehearsal.name, overrides, permission, RehearsalTrust.POLICY, overrides_malformed)
 
 
@@ -150,7 +171,8 @@ def _subject(principal: Principal) -> str | None:
 
 
 async def admit(arc: Arc, resolution: RehearsalResolution, context: ArcContext, path: str) -> bool:
-    """Admit a resolved request: log dropped overrides and refusals, tag the span and audit a non-default context.
+    """Admit a resolved request: log dropped overrides and refusals, tag the span and audit a non-default context or
+    a refused rehearsal.
 
     Returns whether the request may continue; a refused one is answered with ``403``.
     """
@@ -159,12 +181,21 @@ async def admit(arc: Arc, resolution: RehearsalResolution, context: ArcContext, 
     if resolution.context is None:
         # Only a valid name is logged, so a caller cannot write arbitrary text into the logs.
         name = resolution.requested if is_valid_rehearsal_name(resolution.requested) else None
-        logger.warning(
-            "The rehearsal '%s' was refused for %s: %s",
-            name,
-            path,
-            resolution.refusal.value if resolution.refusal else "",
-        )
+        refusal = resolution.refusal
+        logger.warning("The rehearsal '%s' was refused for %s: %s", name, path, refusal.value if refusal else "")
+        # An anonymous caller or a header that cannot name a rehearsal could otherwise write arbitrary entries into
+        # the audit trail.
+        if refusal is not None and refusal is not RehearsalRefusal.MALFORMED and context.principal.is_authenticated:
+            await record_audit(
+                arc,
+                AuditRecord(
+                    AuditAction.REHEARSAL_SELECTION_REFUSED,
+                    _subject(context.principal),
+                    context.tenant_id,
+                    name,
+                    refusal=refusal.wire,
+                ),
+            )
         return False
     rehearsal = resolution.context
     tag_request(context.tenant_id, rehearsal.name, rehearsal.is_non_default)

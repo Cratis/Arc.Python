@@ -16,7 +16,7 @@ from cratis_arc.availability import (
 )
 from cratis_arc.availability.manifest import decide
 from cratis_arc.availability.overrides import OverrideManifest, encode_overrides
-from cratis_arc.rehearsals import AVAILABILITY_OVERRIDES_HEADER, REHEARSAL_HEADER, SwitchingOptions
+from cratis_arc.rehearsals import AVAILABILITY_OVERRIDES_HEADER, REHEARSAL_HEADER, RehearsalOverrides, SwitchingOptions
 from starlette.testclient import TestClient
 
 from .fleet.vessels import listing
@@ -298,27 +298,65 @@ def test_overrides_are_dropped_outside_development_without_a_permission(memory: 
     assert client.post(DOCK, json={"vesselId": "v1"}, headers={**principal("alice"), **switched}).status_code == 403
 
 
-def test_narrow_permission_switches_off_only(memory: InMemoryAvailability) -> None:
-    arc, _ = make(
-        memory, environment="Production", trust=True, switching=SwitchingOptions(override_permission="narrow")
-    )
+def test_production_always_runs_as_declared(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True, switching=SwitchingOptions(True, True))
+    arc.with_rehearsal("Staging", authorize=allow, overrides=RehearsalOverrides.allow("widen", authorize=allow))
     client = TestClient(arc.asgi())
-    caller = principal("alice")
+    switched = overrides_for(arc, audience_Admin="on")
+    assert client.post(PAY, json={"amount": 1}, headers={**principal("alice"), **switched}).status_code == 403
+
+
+def allow() -> bool:
+    return True
+
+
+def in_staging(arc: Arc, permission: str) -> TestClient:
+    """Production with a Staging rehearsal everyone authenticated may select and override in, as far as permission."""
+    arc.options.switching = SwitchingOptions(allow_rehearsal_switching=True)
+    arc.with_rehearsal("Staging", authorize=allow, overrides=RehearsalOverrides.allow(permission, authorize=allow))
+    return TestClient(arc.asgi())
+
+
+def test_narrow_permission_switches_off_only_inside_a_rehearsal(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True)
+    client = in_staging(arc, "narrow")
+    caller = {**principal("alice"), REHEARSAL_HEADER: "Staging"}
     widening = overrides_for(arc, audience_Admin="on")
     assert client.post(PAY, json={"amount": 1}, headers={**caller, **widening}).status_code == 403
     memory.grant("Plus")
     narrowing = overrides_for(arc, audience_Plus="off")
     assert client.post(DOCK, json={"vesselId": "v1"}, headers={**caller, **narrowing}).status_code == 403
     assert client.post(DOCK, json={"vesselId": "v1"}, headers=caller).status_code == 200
-    # Anonymous callers never get a permission.
+    # Anonymous callers may not select the rehearsal, and production ignores the overrides.
+    assert (
+        client.post(DOCK, json={"vesselId": "v1"}, headers={**narrowing, REHEARSAL_HEADER: "Staging"}).status_code
+        == 403
+    )
     assert client.post(DOCK, json={"vesselId": "v1"}, headers=narrowing).status_code == 200
 
 
-def test_widen_permission_switches_on_and_off(memory: InMemoryAvailability) -> None:
-    arc, _ = make(memory, environment="Production", trust=True, switching=SwitchingOptions(override_permission="widen"))
+def test_widen_permission_switches_on_and_off_inside_a_rehearsal(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True)
+    client = in_staging(arc, "widen")
+    switched = {**principal("alice"), REHEARSAL_HEADER: "Staging", **overrides_for(arc, audience_Admin="on")}
+    assert client.post(PAY, json={"amount": 1}, headers=switched).status_code == 200
+
+
+def test_overrides_need_the_audience_the_rehearsal_declares_for_them(memory: InMemoryAvailability) -> None:
+    arc, _ = make(memory, environment="Production", trust=True, switching=SwitchingOptions(False, True))
+    arc.with_rehearsal(
+        "Staging", available_for="Plus", overrides=RehearsalOverrides.allow("widen", available_for="Admin")
+    )
     client = TestClient(arc.asgi())
-    switched = overrides_for(arc, audience_Admin="on")
+    memory.grant("Plus", user="alice")
+    memory.grant("Plus", user="bob")
+    memory.grant("Admin", user="bob")
+    # Rehearsal-level grants never let a caller override availability, nor select the rehearsal.
+    memory.grant("Admin", rehearsal="Staging")
+    switched = {REHEARSAL_HEADER: "Staging", **overrides_for(arc, part_Fleet__Billing="off")}
     assert client.post(PAY, json={"amount": 1}, headers={**principal("alice"), **switched}).status_code == 200
+    assert client.post(PAY, json={"amount": 1}, headers={**principal("bob"), **switched}).status_code == 403
+    assert client.post(PAY, json={"amount": 1}, headers={**principal("carol"), **switched}).status_code == 403
 
 
 def test_a_rehearsal_preset_grants_and_suspends(memory: InMemoryAvailability) -> None:

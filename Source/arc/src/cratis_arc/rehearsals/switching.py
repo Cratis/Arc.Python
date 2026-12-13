@@ -2,149 +2,242 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 """Who may switch what a request runs in: the switching settings, the policy, the rehearsals a caller may select and
-what ``/.cratis/me`` reports. Everything is off by default, so production is safe until the application opens it."""
+what ``/.cratis/me`` reports. Everything is off by default, so production is safe until the application opens it.
+
+Selecting a rehearsal is gated like commands and queries are: availability first ("is it there for you"), then
+authorization ("are you allowed"). Each rehearsal declares both; one with neither cannot be selected outside
+Development. Availability overrides are only possible inside a rehearsal that declares who may use them.
+"""
 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Sequence
-from dataclasses import dataclass, field
+import logging
+from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from .model import OverridePermission, Rehearsal
+from .model import OverridePermission, Rehearsal, RehearsalAccess, RehearsalGates
 
 if TYPE_CHECKING:
     from ..application import Arc
-    from ..context import Principal
+    from ..context import ArcContext
+    from .resolution import RehearsalRefusal
 
 __all__ = [
     "FIXED",
     "NOT_ALLOWED",
     "SELECTABLE",
-    "RolesSwitchingPolicy",
+    "GatesSwitchingPolicy",
     "SelectableRehearsals",
     "SwitchingOptions",
     "SwitchingPolicy",
     "SwitchingStatus",
+    "access_to",
     "is_selection_offered",
-    "override_permission_for",
+    "refusal_for",
     "selectable_rehearsals",
     "switching_status",
 ]
+
+logger = logging.getLogger("cratis_arc.rehearsals")
 
 SELECTABLE = "selectable"
 FIXED = "fixed"
 NOT_ALLOWED = "not-allowed"
 
 
-def _roles(value: Sequence[str] | str) -> tuple[str, ...]:
-    items = value.split(",") if isinstance(value, str) else list(value)
-    return tuple(r.strip() for r in items if isinstance(r, str) and r.strip())
-
-
 @dataclass
 class SwitchingOptions:
     """What callers may switch. Everything is off by default.
 
+    Who may select a rehearsal, and who may override availability inside one, is declared on the rehearsal itself
+    (:meth:`~cratis_arc.Arc.with_rehearsal`).
+
     Args:
         allow_tenant_switching: Callers may switch between the tenants they belong to.
         allow_rehearsal_switching: Callers may select a declared rehearsal (the application lock).
-        rehearsal_roles: Roles a caller needs to select a rehearsal; empty lets every authenticated caller select one.
-            A comma-separated string is accepted too.
-        override_permission: How far callers may override availability: ``none``, ``narrow`` (switch off only) or
-            ``widen`` (switch on and off).
-        override_roles: Roles a caller needs to get ``override_permission``; empty gives it to every authenticated
-            caller.
     """
 
     allow_tenant_switching: bool = False
     allow_rehearsal_switching: bool = False
-    rehearsal_roles: Sequence[str] | str = field(default=())
-    override_permission: OverridePermission | str = OverridePermission.NONE
-    override_roles: Sequence[str] | str = field(default=())
-
-    @property
-    def permission(self) -> OverridePermission:
-        return OverridePermission.parse(self.override_permission)
 
 
 @runtime_checkable
 class SwitchingPolicy(Protocol):
-    """Decides per caller whether it may select a rehearsal and how far it may override availability.
+    """Decides per caller whether it may select a rehearsal and how far it may override availability inside one.
 
     The application lock, :attr:`SwitchingOptions.allow_rehearsal_switching`, is checked before the policy is asked.
-    Each method may be sync or async.
+    Each method may be sync or async. The default is :class:`GatesSwitchingPolicy`.
     """
 
-    def can_select_rehearsal(self, principal: Principal, rehearsal: Rehearsal) -> bool | Awaitable[bool]: ...
+    def access_to(self, context: ArcContext, rehearsal: Rehearsal) -> RehearsalAccess | Awaitable[RehearsalAccess]: ...
 
-    def override_permission_for(self, principal: Principal) -> OverridePermission | Awaitable[OverridePermission]: ...
-
-
-class RolesSwitchingPolicy:
-    """The default policy: authenticated callers in the configured roles, from :class:`SwitchingOptions`."""
-
-    def __init__(self, options: SwitchingOptions) -> None:
-        self.options = options
-
-    def can_select_rehearsal(self, principal: Principal, rehearsal: Rehearsal) -> bool:
-        return self.options.allow_rehearsal_switching and _in_any_role(principal, self.options.rehearsal_roles)
-
-    def override_permission_for(self, principal: Principal) -> OverridePermission:
-        if _in_any_role(principal, self.options.override_roles):
-            return self.options.permission
-        return OverridePermission.NONE
-
-
-def _in_any_role(principal: Principal, roles: Sequence[str] | str) -> bool:
-    if not principal.is_authenticated:
-        return False
-    required = _roles(roles)
-    return not required or any(principal.is_in_role(role) for role in required)
+    def override_permission_for(
+        self, context: ArcContext, rehearsal: Rehearsal
+    ) -> OverridePermission | Awaitable[OverridePermission]: ...
 
 
 async def _await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
-async def can_select(arc: Arc, principal: Principal, rehearsal: Rehearsal) -> bool:
-    """Whether the caller may select ``rehearsal``: the application lock is open and the policy allows the caller."""
-    if not arc.options.switching.allow_rehearsal_switching:
-        return False
-    return bool(await _await(arc.switching_policy.can_select_rehearsal(principal, rehearsal)))
+class GatesSwitchingPolicy:
+    """The default policy: evaluates the gates a rehearsal declares, availability first, then authorization.
+
+    A caller may select a rehearsal when it is authenticated, the rehearsal is available to it and it satisfies the
+    rehearsal's policy. Its audiences are evaluated as in production: tenant, user and system grants only, never the
+    rehearsal's own preset or rehearsal-level grants, so a rehearsal cannot grant access to itself. A rehearsal that
+    declares neither availability nor a policy cannot be selected. Overrides follow the same rules with the gates of
+    :attr:`Rehearsal.overrides`.
+
+    A Development host is open: every rehearsal is selectable and every caller may override availability both ways.
+    """
+
+    def __init__(self, arc: Arc) -> None:
+        self.arc = arc
+
+    async def access_to(self, context: ArcContext, rehearsal: Rehearsal) -> RehearsalAccess:
+        if self.arc.options.is_development:
+            return RehearsalAccess.SELECTABLE
+        return await self._decide(context, rehearsal, rehearsal.access)
+
+    async def override_permission_for(self, context: ArcContext, rehearsal: Rehearsal) -> OverridePermission:
+        if self.arc.options.is_development:
+            return OverridePermission.WIDEN
+        overrides = rehearsal.overrides
+        if overrides.permission is OverridePermission.NONE:
+            return OverridePermission.NONE
+        access = await self._decide(context, rehearsal, overrides.gates)
+        return overrides.permission if access is RehearsalAccess.SELECTABLE else OverridePermission.NONE
+
+    async def _decide(self, context: ArcContext, rehearsal: Rehearsal, gates: RehearsalGates) -> RehearsalAccess:
+        from .model import PRODUCTION
+        from .resolution import enter
+
+        if not gates.is_declared or not context.principal.is_authenticated:
+            return RehearsalAccess.FORBIDDEN
+        # The gates are evaluated as in production: whatever they read must not see the rehearsal being decided.
+        with enter(PRODUCTION):
+            if gates.availability and not await self._is_available(context, rehearsal, gates):
+                return RehearsalAccess.NOT_AVAILABLE
+            if gates.policy is not None and not await self._is_authorized(context, rehearsal, gates):
+                return RehearsalAccess.FORBIDDEN
+        return RehearsalAccess.SELECTABLE
+
+    async def _is_available(self, context: ArcContext, rehearsal: Rehearsal, gates: RehearsalGates) -> bool:
+        availability = self.arc.features.get("availability")
+        if availability is None:
+            logger.warning(
+                "The rehearsal '%s' is available for audiences, but the application does not use availability; "
+                "nobody may select it",
+                rehearsal.name,
+            )
+            return False
+        return bool(await availability.is_available_to(context, gates.availability))
+
+    async def _is_authorized(self, context: ArcContext, rehearsal: Rehearsal, gates: RehearsalGates) -> bool:
+        from ..authorization import evaluate_policy
+
+        policy = gates.policy
+        if isinstance(policy, str):
+            named = self.arc.authorization.policies.get(policy)
+            if named is None:
+                logger.warning(
+                    "The rehearsal '%s' is authorized by the policy '%s', which is not added; nobody may select it",
+                    rehearsal.name,
+                    policy,
+                )
+                return False
+            policy = named
+        assert policy is not None
+        try:
+            decision = await evaluate_policy(policy, context, rehearsal)
+        except Exception:  # noqa: BLE001 - a policy that fails allows nobody
+            logger.exception("The policy of the rehearsal '%s' failed; the caller may not select it", rehearsal.name)
+            return False
+        return decision.allowed
 
 
-async def override_permission_for(arc: Arc, principal: Principal) -> OverridePermission:
-    """How far the policy lets the caller override availability; ``NONE`` for an anonymous caller."""
-    if not principal.is_authenticated:
-        return OverridePermission.NONE
-    return OverridePermission.parse(await _await(arc.switching_policy.override_permission_for(principal)))
+async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> RehearsalRefusal | None:
+    """Why the caller may not select ``rehearsal``, or ``None`` when it may.
+
+    The application lock is checked first, except on a Development host, which is always open.
+    """
+    from .resolution import RehearsalRefusal
+
+    if not arc.options.is_development and not arc.options.switching.allow_rehearsal_switching:
+        return RehearsalRefusal.SWITCHING_NOT_ALLOWED
+    access = await _await(arc.switching_policy.access_to(context, rehearsal))
+    if access is RehearsalAccess.SELECTABLE:
+        return None
+    return RehearsalRefusal.NOT_AVAILABLE if access is RehearsalAccess.NOT_AVAILABLE else RehearsalRefusal.NOT_PERMITTED
+
+
+async def access_to(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> RehearsalAccess:
+    """Whether the caller may select ``rehearsal`` and, when not, who to ask. A closed application lock is
+    ``forbidden``: the application owner opens it."""
+    from .resolution import RehearsalRefusal
+
+    refusal = await refusal_for(arc, context, rehearsal)
+    if refusal is None:
+        return RehearsalAccess.SELECTABLE
+    return RehearsalAccess.NOT_AVAILABLE if refusal is RehearsalRefusal.NOT_AVAILABLE else RehearsalAccess.FORBIDDEN
+
+
+async def override_permission_in(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> OverridePermission:
+    """How far the caller may override availability inside ``rehearsal``."""
+    return OverridePermission.parse(await _await(arc.switching_policy.override_permission_for(context, rehearsal)))
 
 
 def is_selection_offered(options: SwitchingOptions) -> bool:
-    """Whether ``/.cratis/rehearsals/selectable`` is served: rehearsal switching or an override permission is on."""
-    return options.allow_rehearsal_switching or options.permission is not OverridePermission.NONE
+    """Whether ``/.cratis/rehearsals/selectable`` is served: when rehearsal switching is allowed. Overrides are only
+    possible inside a rehearsal, so they are confirmed with it."""
+    return options.allow_rehearsal_switching
 
 
 @dataclass(frozen=True)
 class SelectableRehearsals:
-    """What ``GET /.cratis/rehearsals/selectable`` answers."""
+    """What ``GET /.cratis/rehearsals/selectable`` answers. ``override_permission`` and ``refusal`` are for the
+    rehearsal the caller asks about."""
 
     rehearsals: tuple[str, ...]
     override_permission: OverridePermission
+    refusal: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
-        return {"rehearsals": list(self.rehearsals), "overridePermission": self.override_permission.value}
+        wire: dict[str, Any] = {
+            "rehearsals": list(self.rehearsals),
+            "overridePermission": self.override_permission.value,
+        }
+        if self.refusal is not None:
+            wire["refusal"] = self.refusal
+        return wire
 
 
-async def selectable_rehearsals(arc: Arc, principal: Principal) -> SelectableRehearsals:
-    """The rehearsals the caller may select and how far it may override availability."""
+async def selectable_rehearsals(arc: Arc, context: ArcContext, requested: str | None = None) -> SelectableRehearsals:
+    """The rehearsals the caller may select, and for ``requested`` how far it may override availability inside it,
+    or why it may not select it."""
+    from .model import is_valid_rehearsal_name
+    from .resolution import RehearsalRefusal
+
     selectable: list[str] = []
-    if arc.options.switching.allow_rehearsal_switching and principal.is_authenticated:
-        for rehearsal in arc.rehearsals:
-            if await can_select(arc, principal, rehearsal):
-                selectable.append(rehearsal.name)
-    return SelectableRehearsals(tuple(selectable), await override_permission_for(arc, principal))
+    refusals: dict[str, RehearsalRefusal] = {}
+    for rehearsal in arc.rehearsals:
+        refusal = await refusal_for(arc, context, rehearsal)
+        if refusal is None:
+            selectable.append(rehearsal.name)
+        else:
+            refusals[rehearsal.name] = refusal
+    if requested is None or not requested.strip():
+        return SelectableRehearsals(tuple(selectable), OverridePermission.NONE)
+    definition = arc.rehearsals.get(requested) if is_valid_rehearsal_name(requested) else None
+    if definition is None:
+        return SelectableRehearsals(tuple(selectable), OverridePermission.NONE, RehearsalRefusal.UNDECLARED.wire)
+    refused = refusals.get(definition.name)
+    if refused is not None:
+        return SelectableRehearsals(tuple(selectable), OverridePermission.NONE, refused.wire)
+    return SelectableRehearsals(tuple(selectable), await override_permission_in(arc, context, definition))
 
 
 @dataclass(frozen=True)
@@ -169,14 +262,15 @@ class SwitchingStatus:
         }
 
 
-async def switching_status(arc: Arc, principal: Principal) -> SwitchingStatus:
+async def switching_status(arc: Arc, context: ArcContext) -> SwitchingStatus:
     """What the caller can switch.
 
     * ``tenant``: ``selectable`` in Development or with ``allow_tenant_switching``, otherwise ``fixed``.
     * ``rehearsal``: ``fixed`` when none is declared; ``selectable`` when the caller may select one (always in
       Development); otherwise ``not-allowed``.
     * ``user``: ``selectable`` in Development only. User switching is never possible elsewhere.
-    * ``overrides``: the caller's override permission; ``widen`` in Development.
+    * ``overrides``: ``widen`` in Development; elsewhere the permission the request runs with inside a rehearsal,
+      and ``none`` in production, which always runs as declared.
     """
     development = arc.options.is_development
     switching = arc.options.switching
@@ -186,10 +280,11 @@ async def switching_status(arc: Arc, principal: Principal) -> SwitchingStatus:
         rehearsal = FIXED if len(arc.rehearsals) == 0 else SELECTABLE
         overrides = OverridePermission.WIDEN
     else:
-        selectable = await selectable_rehearsals(arc, principal)
         if len(arc.rehearsals) == 0:
             rehearsal = FIXED
         else:
+            selectable = await selectable_rehearsals(arc, context)
             rehearsal = SELECTABLE if selectable.rehearsals else NOT_ALLOWED
-        overrides = selectable.override_permission
+        current = context.rehearsal
+        overrides = current.override_permission if current.rehearsal is not None else OverridePermission.NONE
     return SwitchingStatus(tenant, rehearsal, user, overrides)

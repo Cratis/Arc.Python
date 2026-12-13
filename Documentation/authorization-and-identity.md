@@ -155,6 +155,12 @@ class CloseTenant(BaseModel): ...
 
 Policies run before the body is bound. For a command, a parameter annotated `dict` receives the request body as sent, with wire (camelCase) names.
 
+Add a policy by name for what refers to a policy by name, such as the `authorize` of a [rehearsal](rehearsals.md#who-may-select-a-rehearsal):
+
+```python
+arc.add_policy("RehearsalUsers", lambda principal: principal.is_in_role("Tester"))
+```
+
 ### Rules for a whole namespace
 
 Apply roles or policies to every command and query below a namespace, in one place:

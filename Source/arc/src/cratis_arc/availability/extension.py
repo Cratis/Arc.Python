@@ -14,7 +14,7 @@ import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -287,6 +287,43 @@ class AvailabilityExtension:
             blocks={b["name"]: b["gate"] for b in self.definition.blocks},
             conditions=named_conditions(),
         )
+
+    async def is_available_to(self, context: ArcContext, gates: Sequence[dict[str, Any]]) -> bool:
+        """Whether every gate holds for the caller of ``context`` as in production, such as the gates of who may select
+        a rehearsal.
+
+        The caller's audiences are its tenant, user and system grants, without a rehearsal: neither a rehearsal's
+        preset nor rehearsal-level grants count, and the caller's availability overrides do not apply. A gate that
+        cannot be decided does not hold.
+        """
+        if not gates:
+            return False
+        declared = {a["name"] for a in self.definition.audiences}
+        tenant = context.tenant_id
+        user = context.principal.id
+
+        async def audiences() -> Any:
+            if self.audience_source is None:
+                return []
+            subject = AudienceSubject(tenant=tenant, user=user, application=self.arc, rehearsal=None)
+            names = await _await(self.audience_source.grants(subject))
+            if names is UNDECIDED or names is None:
+                return UNDECIDED
+            return [name for name in names if name in declared]
+
+        environment = Environment(
+            ambient={"tenant": tenant, "identity": {"user": user, "isSystem": False}},
+            audiences=audiences,
+            values={v.name: _value_reader(v.provider) for v in self.definition.values},
+            blocks={b["name"]: b["gate"] for b in self.definition.blocks},
+            conditions=named_conditions(),
+        )
+        try:
+            decision = await decide(Part("rehearsal", "rehearsal", gates=tuple(gates)), environment)
+        except Exception as error:  # noqa: BLE001 - a gate that cannot be decided does not hold
+            logger.warning("Availability of a rehearsal gate could not be decided: %s", error)
+            return False
+        return decision.is_available
 
     async def gate(
         self, context: ArcContext, descriptor: CommandDescriptor | QueryDescriptor, arguments: dict[str, Any]

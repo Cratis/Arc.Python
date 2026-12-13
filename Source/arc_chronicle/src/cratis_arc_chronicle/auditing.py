@@ -54,6 +54,8 @@ class RehearsalSelectionRefused:
     tenant: str
     rehearsal: str
     detail: str
+    refusal: str = ""
+    """Why: ``not-available``, ``forbidden``, ``switching-not-allowed``, ``undeclared`` or ``not-proven``."""
 
 
 @event_type
@@ -62,6 +64,8 @@ class RehearsalRevalidationRefused:
     tenant: str
     rehearsal: str
     detail: str
+    refusal: str = ""
+    """Why: ``not-available``, ``forbidden``, ``switching-not-allowed``, ``undeclared`` or ``not-proven``."""
 
 
 @event_type
@@ -129,7 +133,10 @@ def to_event(record: AuditRecord) -> object:
     event = AUDIT_EVENT_TYPES.get(record.action)
     if event is None:
         raise UnknownAuditAction(record.action)
-    return event(record.tenant or "", record.rehearsal or "", record.detail or "")
+    values = [record.tenant or "", record.rehearsal or "", record.detail or ""]
+    if event in (RehearsalSelectionRefused, RehearsalRevalidationRefused):
+        values.append(record.refusal or "")
+    return event(*values)
 
 
 class ChronicleAudit:

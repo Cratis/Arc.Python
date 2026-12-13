@@ -57,7 +57,10 @@ class AuthenticationFailed:
 
 @dataclass
 class RehearsalRefused(AuthenticationFailed):
-    """The request asks for a rehearsal it may not use: refused with ``403``, never run in production instead."""
+    """The request asks for a rehearsal it may not use: refused with ``403`` and ``{"refusal": ...}``, never run in
+    production instead."""
+
+    refusal: str = "forbidden"
 
 
 def _allowed_severity(headers: Mapping[str, str]) -> int | None:
@@ -108,10 +111,11 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
         arc,
         connection.headers.getlist(REHEARSAL_HEADER),
         connection.headers.getlist(AVAILABILITY_OVERRIDES_HEADER),
-        result.principal,
+        context,
     )
     if not await admit(arc, resolution, context, connection.url.path) or resolution.context is None:
-        return RehearsalRefused(correlation_id)
+        refusal = resolution.refusal.wire if resolution.refusal is not None else "forbidden"
+        return RehearsalRefused(correlation_id, refusal)
     context.rehearsal = resolution.context
     return context
 

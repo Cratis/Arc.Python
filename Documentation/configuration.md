@@ -46,7 +46,7 @@ arc = Arc(
 | `event_model` | `None` | Serve the [event model explorer](event-model.md); `None` serves it in Development |
 | `event_model_strict` | `False` | Fail the event model build when the model is incomplete |
 | `metadata_directory` | `None` | Where `cratis-arc build` writes the event model and the availability manifest; `None` is `.cratis` in the first package |
-| `switching` | `SwitchingOptions()` | What callers may switch: rehearsals, tenants and availability overrides. Everything is off. See [Rehearsals](rehearsals.md#switching-settings) |
+| `switching` | `SwitchingOptions()` | What callers may switch: rehearsals and tenants. Everything is off. See [Rehearsals](rehearsals.md#switching-settings) |
 
 ### Environment
 

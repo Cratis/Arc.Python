@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
 __all__ = [
     "PRODUCTION",
@@ -18,7 +19,10 @@ __all__ = [
     "InvalidRehearsalName",
     "OverridePermission",
     "Rehearsal",
+    "RehearsalAccess",
     "RehearsalContext",
+    "RehearsalGates",
+    "RehearsalOverrides",
     "RehearsalTrust",
     "Rehearsals",
     "is_valid_rehearsal_name",
@@ -98,6 +102,121 @@ class OverridePermission(enum.Enum):
         return self if self.rank <= other.rank else other
 
 
+class RehearsalAccess(enum.Enum):
+    """Whether a caller may select a rehearsal and, when not, who to ask.
+
+    The value is the wire form ``GET /.cratis/rehearsals`` reports in ``access``.
+    """
+
+    SELECTABLE = "selectable"
+    """The caller may select it."""
+    NOT_AVAILABLE = "not-available"
+    """It is not available to the caller: the operator grants the audiences it is available for."""
+    FORBIDDEN = "forbidden"
+    """The caller does not satisfy its policy, or the application does not let anyone select it: ask the application
+    owner."""
+
+
+Policy = Callable[..., Any]
+"""An authorization policy, ``(context) -> bool | str | None``, as commands and queries use them."""
+
+
+def _gates(
+    available_for: str | Sequence[str] | None, available: Mapping[str, Any] | Sequence[Any] | None
+) -> tuple[dict[str, Any], ...]:
+    """The availability gates of a declaration: ``available_for`` (any of the audiences) first, then ``available``."""
+    from ..availability.declaration import gate_of
+
+    gates: list[dict[str, Any]] = []
+    if available_for is not None:
+        audiences = [available_for] if isinstance(available_for, str) else list(available_for)
+        audiences = [a.strip() for a in audiences if isinstance(a, str) and a.strip()]
+        expression = gate_of(for_=audiences) if audiences else None
+        if expression is not None:
+            gates.append(expression)
+    if available is not None:
+        for gate in [available] if isinstance(available, Mapping) else list(available):
+            if not isinstance(gate, Mapping) or "kind" not in gate:
+                raise TypeError(f"An availability gate is an expression such as gate_of(for_='Testers'), got {gate!r}")
+            gates.append(dict(gate))
+    return tuple(gates)
+
+
+def _policy(authorize: str | Policy | None) -> str | Policy | None:
+    if authorize is None:
+        return None
+    if isinstance(authorize, str):
+        return authorize.strip() or None
+    if not callable(authorize):
+        raise TypeError(f"'authorize' is a policy name or a policy, got {authorize!r}")
+    return authorize
+
+
+@dataclass(frozen=True, eq=False)
+class RehearsalGates:
+    """Who may select a rehearsal, or override availability in one: availability first, then authorization.
+
+    Args:
+        availability: Gate expressions (``cratis-availability-manifest`` shape); every one must hold. The caller's
+            audiences are evaluated as in production: tenant, user and system grants only.
+        policy: The name of a policy added with :meth:`~cratis_arc.Arc.add_policy`, or a policy itself.
+    """
+
+    availability: tuple[dict[str, Any], ...] = ()
+    policy: str | Policy | None = None
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        available_for: str | Sequence[str] | None = None,
+        available: Mapping[str, Any] | Sequence[Any] | None = None,
+        authorize: str | Policy | None = None,
+    ) -> RehearsalGates:
+        return cls(_gates(available_for, available), _policy(authorize))
+
+    @property
+    def is_declared(self) -> bool:
+        """Whether a gate is declared; with none, nobody passes outside Development."""
+        return bool(self.availability) or self.policy is not None
+
+
+@dataclass(frozen=True, eq=False)
+class RehearsalOverrides:
+    """How far, and for whom, a rehearsal lets callers override availability. Outside Development overrides are only
+    possible inside a rehearsal that declares them; production always runs as declared.
+
+    Args:
+        permission: ``narrow`` (switch off only) or ``widen`` (switch on and off); ``none`` allows nothing.
+        gates: Who gets the permission: the :class:`RehearsalGates` the caller must pass.
+    """
+
+    permission: OverridePermission = OverridePermission.NONE
+    gates: RehearsalGates = field(default_factory=RehearsalGates)
+
+    @classmethod
+    def allow(
+        cls,
+        permission: OverridePermission | str,
+        *,
+        available_for: str | Sequence[str] | None = None,
+        available: Mapping[str, Any] | Sequence[Any] | None = None,
+        authorize: str | Policy | None = None,
+    ) -> RehearsalOverrides:
+        """Let callers who are ``available_for`` and pass ``authorize`` override availability as far as
+        ``permission`` goes::
+
+            RehearsalOverrides.allow("narrow", available_for="Testers", authorize="RehearsalUsers")
+        """
+        return cls(
+            OverridePermission.parse(permission),
+            RehearsalGates.of(available_for=available_for, available=available, authorize=authorize),
+        )
+
+
+NO_OVERRIDES = RehearsalOverrides()
+
+
 class RehearsalTrust(enum.Enum):
     """Why the rehearsal and the overrides of a request were accepted."""
 
@@ -106,7 +225,7 @@ class RehearsalTrust(enum.Enum):
     DEVELOPMENT = "Development"
     """A Development host accepts the headers as sent."""
     POLICY = "Policy"
-    """The application lock and the switching policy allowed the caller."""
+    """The application lock, the rehearsal's gates and the switching policy allowed the caller."""
     SCOPE = "Scope"
     """Work outside a request entered the rehearsal in code."""
 
@@ -132,16 +251,29 @@ class Rehearsal:
         grants: Audiences every caller holds while in the rehearsal, on top of their real grants.
         suspends: Module, feature or slice paths (``"Payments/Settlement"``) suspended in the rehearsal. A suspension
             can never be overridden.
+        access: Who may select it outside Development. With no gate, nobody may.
+        overrides: Who may override availability inside it, and how far.
     """
 
     name: str
     description: str = ""
     grants: tuple[str, ...] = ()
     suspends: tuple[str, ...] = ()
+    access: RehearsalGates = field(default_factory=RehearsalGates, compare=False)
+    overrides: RehearsalOverrides = field(default=NO_OVERRIDES, compare=False)
 
     @classmethod
     def declare(
-        cls, name: str, *, description: str = "", grants: Iterable[str] = (), suspends: Iterable[str] = ()
+        cls,
+        name: str,
+        *,
+        description: str = "",
+        grants: Iterable[str] = (),
+        suspends: Iterable[str] = (),
+        available_for: str | Sequence[str] | None = None,
+        available: Mapping[str, Any] | Sequence[Any] | None = None,
+        authorize: str | Policy | None = None,
+        overrides: RehearsalOverrides | None = None,
     ) -> Rehearsal:
         """A rehearsal with its name checked and its audiences and paths cleaned (blanks and duplicates removed).
 
@@ -150,11 +282,15 @@ class Rehearsal:
         """
         if not is_valid_rehearsal_name(name):
             raise InvalidRehearsalName(name)
+        if overrides is not None and not isinstance(overrides, RehearsalOverrides):
+            raise TypeError(f"'overrides' is a RehearsalOverrides, got {overrides!r}")
         return cls(
             name=name,
             description=description or "",
             grants=_cleaned(grants),
             suspends=_cleaned(suspends, strip_slashes=True),
+            access=RehearsalGates.of(available_for=available_for, available=available, authorize=authorize),
+            overrides=overrides or NO_OVERRIDES,
         )
 
     @property
@@ -165,14 +301,17 @@ class Rehearsal:
         """Whether ``name`` names this rehearsal, without regard to case."""
         return name is not None and name.lower() == self.name.lower()
 
-    def to_wire(self) -> dict[str, object]:
-        """What ``GET /.cratis/rehearsals`` lists for the rehearsal."""
-        return {
+    def to_wire(self, access: RehearsalAccess | None = None) -> dict[str, object]:
+        """What ``GET /.cratis/rehearsals`` lists for the rehearsal, with the caller's ``access`` when given."""
+        wire: dict[str, object] = {
             "name": self.name,
             "description": self.description,
             "grants": list(self.grants),
             "suspends": list(self.suspends),
         }
+        if access is not None:
+            wire["access"] = access.value
+        return wire
 
 
 class Rehearsals:
