@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from .context import ANONYMOUS, Claim, Principal
 
 if TYPE_CHECKING:
+    from .forwarded_identity_hop import ForwardedIdentityClientCertificateOptions
     from .on_behalf import OnBehalfOfOptions, OnBehalfOfReplayCache
 
 __all__ = [
@@ -58,6 +59,8 @@ class AuthenticationRequest:
 
     ``headers`` has lowercase names and one value each; ``raw_headers`` has every header as sent, in order, and
     ``raw_target`` the path as received, still escaped, for handlers that verify a signature over them.
+    ``client_certificate_chain`` is the client certificate chain (PEM, the client's first) the ASGI server reports
+    through the ASGI TLS extension: ``None`` without TLS details, empty when the peer presented no certificate.
     """
 
     headers: Mapping[str, str]
@@ -67,6 +70,7 @@ class AuthenticationRequest:
     method: str
     raw_headers: Sequence[tuple[str, str]] = ()
     raw_target: str | None = None
+    client_certificate_chain: Sequence[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +145,8 @@ class ForwardedIdentityHandler:
         tenant_header: The tenant header the host resolves tenants from, which an assertion binds.
         now: The current time in Unix seconds; the system clock by default.
         replays: Where accepted assertions are remembered; the cache the process shares by default.
+        client_certificate: Read the headers only from a connection whose immediate peer presents AuthProxy's client
+            certificate, when required; otherwise the request is anonymous to this handler.
     """
 
     def __init__(
@@ -150,15 +156,20 @@ class ForwardedIdentityHandler:
         tenant_header: str | None = None,
         now: Callable[[], float] | None = None,
         replays: OnBehalfOfReplayCache | None = None,
+        client_certificate: ForwardedIdentityClientCertificateOptions | None = None,
     ) -> None:
         self.on_behalf_of = on_behalf_of
         self.tenant_header = tenant_header.strip().lower() if tenant_header and tenant_header.strip() else None
         self._now = now or time.time
         self._replays = replays
+        self.client_certificate = client_certificate
 
     async def authenticate(self, request: AuthenticationRequest) -> AuthenticationResult:
+        from .forwarded_identity_hop import AUTHENTICATED, NOT_REQUIRED, admit_request
         from .on_behalf import ACTOR_HEADER, ASSERTION_HEADER, OnBehalfOfFailures, is_on_behalf_forward
 
+        if admit_request(request, self.client_certificate) not in (NOT_REQUIRED, AUTHENTICATED):
+            return AuthenticationResult.anonymous()
         encoded = request.headers.get("x-ms-client-principal")
         user_id = request.headers.get("x-ms-client-principal-id", "")
         name = request.headers.get("x-ms-client-principal-name", "")

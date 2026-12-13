@@ -14,6 +14,7 @@ from starlette.requests import HTTPConnection
 
 from ..authentication import AuthenticationRequest, authenticate
 from ..context import ArcContext, QueryContext
+from ..forwarded_identity_hop import client_certificate_chain_of
 from ..rehearsals.resolution import (
     AVAILABILITY_OVERRIDES_HEADER,
     REHEARSAL_HEADER,
@@ -98,6 +99,7 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
             method=connection.scope.get("method", "GET"),
             raw_headers=[(k.decode("latin-1"), v.decode("latin-1")) for k, v in connection.headers.raw],
             raw_target=_raw_target(connection),
+            client_certificate_chain=client_certificate_chain_of(connection.scope),
         ),
         transformations=arc.claims_transformations,
         roles_providers=arc.roles_providers,

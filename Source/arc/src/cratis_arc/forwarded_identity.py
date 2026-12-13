@@ -12,6 +12,9 @@ request behind AuthProxy run in a rehearsal.
 A request without a forwarded credential is anonymous to the verifier. One with a credential is authenticated by the
 signature or not at all: there is no unsigned fallback. An on-behalf session, whose ``x-cratis-on-behalf-*`` headers
 the envelope covers, must also carry an assertion that verifies (:mod:`cratis_arc.on_behalf`), or it is rejected.
+
+With client-certificate admission required (:mod:`cratis_arc.forwarded_identity_hop`), a request from a connection
+that is not admitted is anonymous to the verifier. The ES256 ``v2`` contract is :mod:`cratis_arc.forwarded_identity_v2`.
 """
 
 from __future__ import annotations
@@ -34,6 +37,12 @@ if TYPE_CHECKING:
     from .on_behalf import OnBehalfOfOptions, OnBehalfOfReplayCache
 
 from .authentication import AuthenticationRequest, AuthenticationResult, principal_from_client_principal
+from .forwarded_identity_hop import (
+    AUTHENTICATED,
+    NOT_REQUIRED,
+    ForwardedIdentityClientCertificateOptions,
+    admit_request,
+)
 
 __all__ = [
     "AVAILABILITY_OVERRIDES_HEADER",
@@ -506,6 +515,8 @@ class SignedForwardedIdentityHandler:
         report: Receives a fixed reason code for every rejected credential; never a header value or a secret.
         on_behalf_of: How to verify on-behalf sessions; ``None`` rejects them.
         on_behalf_replays: Where accepted on-behalf assertions are remembered; the cache the process shares by default.
+        client_certificate: Verify only requests whose immediate peer presents AuthProxy's client certificate, when
+            required; any other request is anonymous to this handler.
 
     Raises:
         InvalidForwardedIdentityConfiguration: The options are not valid.
@@ -521,8 +532,10 @@ class SignedForwardedIdentityHandler:
         report: Callable[[str], None] | None = None,
         on_behalf_of: OnBehalfOfOptions | None = None,
         on_behalf_replays: OnBehalfOfReplayCache | None = None,
+        client_certificate: ForwardedIdentityClientCertificateOptions | None = None,
     ) -> None:
         self._configuration = _read_configuration(options)
+        self._client_certificate = client_certificate
         self._on_behalf_of = on_behalf_of
         self._on_behalf_replays = on_behalf_replays
         self._tenant_header = tenant_header.strip().lower() if tenant_header and tenant_header.strip() else None
@@ -541,6 +554,8 @@ class SignedForwardedIdentityHandler:
         return AuthenticationResult.failed(reason)
 
     async def authenticate(self, request: AuthenticationRequest) -> AuthenticationResult:
+        if admit_request(request, self._client_certificate) not in (NOT_REQUIRED, AUTHENTICATED):
+            return AuthenticationResult.anonymous()
         raw = list(request.raw_headers) if request.raw_headers else list(request.headers.items())
         if not any(_is_credential(name.lower()) for name, _ in raw):
             return AuthenticationResult.anonymous()
