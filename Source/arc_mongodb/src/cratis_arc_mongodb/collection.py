@@ -10,7 +10,7 @@ picks the database::
     async def all_authors(authors: Collection[Author]) -> list[Author]:
         return await authors.find(sort="name")
 
-In a rehearsal, every read sees the rehearsal's read models on top of production's (:mod:`.overlay`); writes go to
+In a rehearsal or a branch, every read sees its read models on top of production's (:mod:`.overlay`); writes go to
 production's collection.
 """
 
@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from cratis_arc.context import QueryContext
+from cratis_arc.rehearsals.overlays import ReadModelOverlay
 from cratis_arc.results import SortDirection
 from pymongo.errors import OperationFailure
 
@@ -36,7 +37,7 @@ from .codec import (
 )
 from .connections import Connection, Purpose
 from .observation import ChangeStreamObservable, DatabaseWatcher
-from .overlay import ReadModelOverlay, overlay_ids, overlay_stages
+from .overlay import overlay_ids, overlay_stages
 
 if TYPE_CHECKING:
     from pymongo.asynchronous.collection import AsyncCollection
@@ -44,9 +45,19 @@ if TYPE_CHECKING:
 
     from .extension import MongoDB
 
-__all__ = ["Collection", "Database", "MongoQuery"]
+__all__ = ["Collection", "Database", "MongoQuery", "OverlaySource"]
 
 T = TypeVar("T")
+
+OverlaySource = ReadModelOverlay | Callable[[], ReadModelOverlay]
+"""The overlay reads go through: a fixed one, or one resolved for every read (the current work's)."""
+
+
+def _overlay_source(rehearsal: str | None, overlay: OverlaySource | None) -> OverlaySource | None:
+    if overlay is not None:
+        return overlay
+    return ReadModelOverlay.for_rehearsal(rehearsal) if rehearsal else None
+
 
 _AUTHENTICATION_FAILED = 18
 
@@ -54,16 +65,23 @@ _AUTHENTICATION_FAILED = 18
 class Database:
     """The database of a tenant. Resolve it by declaring a parameter annotated ``Database``.
 
-    ``rehearsal`` is the lowercased name of the rehearsal its collections read through, ``None`` for production.
+    Its collections read through ``overlay``, or the rehearsal ``rehearsal``; production when neither is given.
     """
 
     def __init__(
-        self, mongodb: MongoDB, tenant: str | None, purpose: Purpose = "runtime", *, rehearsal: str | None = None
+        self,
+        mongodb: MongoDB,
+        tenant: str | None,
+        purpose: Purpose = "runtime",
+        *,
+        rehearsal: str | None = None,
+        overlay: OverlaySource | None = None,
     ) -> None:
         self.mongodb = mongodb
         self.tenant = tenant
         self.purpose = purpose
         self.rehearsal = rehearsal
+        self._overlay = _overlay_source(rehearsal, overlay)
 
     async def get(self) -> AsyncDatabase[Any]:
         """The driver's database, for what the typed collections do not cover."""
@@ -77,7 +95,7 @@ class Database:
     def collection(self, document_type: type[T], name: str | None = None) -> Collection[T]:
         """The typed collection of ``document_type`` in this database."""
         return Collection(
-            self.mongodb, document_type, self.tenant, name=name, purpose=self.purpose, rehearsal=self.rehearsal
+            self.mongodb, document_type, self.tenant, name=name, purpose=self.purpose, overlay=self._overlay
         )
 
 
@@ -88,8 +106,10 @@ class Collection(Generic[T]):
     and the id field as ``_id``. Filters and sorts are written with Python (or wire) field names and Python values:
     ``await authors.find({"born": {"$gt": date(1900, 1, 1)}}, sort="-born")``.
 
-    With a ``rehearsal`` (its lowercased name), every read sees the rehearsal's read models on top of production's;
-    writes go to production's collection.
+    Reads go through ``overlay``: a :class:`~cratis_arc.rehearsals.ReadModelOverlay`, or a function giving the
+    overlay of every read, such as :func:`~cratis_arc.rehearsals.current_read_model_overlay`. ``rehearsal`` is short
+    for the overlay of that rehearsal. In a rehearsal or a branch, every read sees its read models on top of
+    production's; writes go to production's collection.
     """
 
     def __init__(
@@ -101,13 +121,32 @@ class Collection(Generic[T]):
         name: str | None = None,
         purpose: Purpose = "runtime",
         rehearsal: str | None = None,
+        overlay: OverlaySource | None = None,
     ) -> None:
         self.mongodb = mongodb
         self.document_type = document_type
         self.tenant = tenant
         self.purpose = purpose
         self.name = name or collection_name(document_type, mongodb.policy)
-        self.overlay = ReadModelOverlay(rehearsal) if rehearsal else None
+        self._overlay = _overlay_source(rehearsal, overlay)
+
+    @property
+    def overlay(self) -> ReadModelOverlay | None:
+        """The overlay the next read goes through, or ``None`` when it reads production only."""
+        source = self._overlay
+        overlay = source() if callable(source) else source
+        return None if overlay is None or overlay.is_production else overlay
+
+    def through(self, overlay: ReadModelOverlay | None) -> Collection[T]:
+        """This collection read through ``overlay``, whatever the work runs in; ``None`` reads production."""
+        return Collection(
+            self.mongodb,
+            self.document_type,
+            self.tenant,
+            name=self.name,
+            purpose=self.purpose,
+            overlay=overlay or ReadModelOverlay(),
+        )
 
     # -- the driver --------------------------------------------------------------------------------------------
 
@@ -155,27 +194,29 @@ class Collection(Generic[T]):
 
     # -- the overlay -------------------------------------------------------------------------------------------
 
-    async def _removed(self, connection: Connection) -> list[Any]:
-        """The ``_id`` values the rehearsal removed, read from Chronicle's tombstones."""
-        assert self.overlay is not None
-        location = self.mongodb.tombstones(self.tenant, self.overlay.rehearsal, self.mongodb)
-        if location is None:
-            return []
-        tombstones = connection.client[location.database][location.collection]
-        query = {"suffix": self.overlay.rehearsal, "container": self.name}
-        keys = [
-            stored["key"]
-            async for stored in tombstones.find(query, {"key": 1, "_id": 0})
-            if isinstance(stored.get("key"), str)
-        ]
-        return overlay_ids(self.document_type, keys, self.mongodb.policy)
+    async def _removed(self, connection: Connection, overlay: ReadModelOverlay) -> list[list[Any]]:
+        """The ``_id`` values each layer of ``overlay`` removed, read from Chronicle's tombstones."""
+        removed: list[list[Any]] = []
+        for layer in overlay.layers:
+            location = self.mongodb.tombstones(self.tenant, layer, self.mongodb)
+            if location is None:
+                removed.append([])
+                continue
+            tombstones = connection.client[location.database][location.collection]
+            query = {"suffix": layer.suffix, "container": self.name}
+            keys = [
+                stored["key"]
+                async for stored in tombstones.find(query, {"key": 1, "_id": 0})
+                if isinstance(stored.get("key"), str)
+            ]
+            removed.append(overlay_ids(self.document_type, keys, self.mongodb.policy))
+        return removed
 
-    async def _aggregate(self, stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Run ``stages`` on the collection as the rehearsal sees it."""
-        assert self.overlay is not None
+    async def _aggregate(self, overlay: ReadModelOverlay, stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Run ``stages`` on the collection as ``overlay`` sees it."""
         connection = await self.mongodb.connections.connect(self.tenant, self.purpose)
-        removed = await self._removed(connection)
-        pipeline = [*overlay_stages(self.name, self.overlay, removed), *stages]
+        removed = await self._removed(connection, overlay)
+        pipeline = [*overlay_stages(self.name, overlay, removed), *stages]
 
         async def run(collection: AsyncCollection[Any]) -> list[dict[str, Any]]:
             cursor = await collection.aggregate(pipeline)
@@ -209,9 +250,10 @@ class Collection(Generic[T]):
         limit: int = 0,
     ) -> list[T]:
         """The documents matching ``query``."""
-        if self.overlay is not None:
+        overlay = self.overlay
+        if overlay is not None:
             stages = self._window(self.filter(query), self.sort(sort), skip, limit)
-            return [self._read(stored) for stored in await self._aggregate(stages)]
+            return [self._read(stored) for stored in await self._aggregate(overlay, stages)]
 
         async def run(collection: AsyncCollection[Any]) -> list[T]:
             cursor = collection.find(self.filter(query), sort=self.sort(sort) or None, skip=skip, limit=limit)
@@ -221,8 +263,9 @@ class Collection(Generic[T]):
 
     async def find_one(self, query: Mapping[str, Any] | None = None, *, sort: SortSpec | None = None) -> T | None:
         """The first document matching ``query``, or ``None``."""
-        if self.overlay is not None:
-            found = await self._aggregate(self._window(self.filter(query), self.sort(sort), 0, 1))
+        overlay = self.overlay
+        if overlay is not None:
+            found = await self._aggregate(overlay, self._window(self.filter(query), self.sort(sort), 0, 1))
             return self._read(found[0]) if found else None
 
         async def run(collection: AsyncCollection[Any]) -> T | None:
@@ -233,8 +276,9 @@ class Collection(Generic[T]):
 
     async def find_by_id(self, id: Any) -> T | None:  # noqa: A002
         """The document with ``id``, or ``None``."""
-        if self.overlay is not None:
-            found = await self._aggregate([{"$match": self._id_filter(id)}])
+        overlay = self.overlay
+        if overlay is not None:
+            found = await self._aggregate(overlay, [{"$match": self._id_filter(id)}])
             return self._read(found[0]) if found else None
 
         async def run(collection: AsyncCollection[Any]) -> T | None:
@@ -245,8 +289,9 @@ class Collection(Generic[T]):
 
     async def count(self, query: Mapping[str, Any] | None = None) -> int:
         """The number of documents matching ``query``."""
-        if self.overlay is not None:
-            counted = await self._aggregate([*self._window(self.filter(query), []), {"$count": "count"}])
+        overlay = self.overlay
+        if overlay is not None:
+            counted = await self._aggregate(overlay, [*self._window(self.filter(query), []), {"$count": "count"}])
             return int(counted[0]["count"]) if counted else 0
         return await self._run(lambda c: c.count_documents(self.filter(query)))  # type: ignore[no-any-return]
 
@@ -317,33 +362,41 @@ class Collection(Generic[T]):
 
         Return it from an observable query. ``return await authors.observe()`` loads the first result right away,
         so an HTTP snapshot is served at once; ``return authors.observe()`` starts on the first subscription.
-        Paging and sorting the client asks for apply to every result.
+        Paging and sorting the client asks for apply to every result. It reads through the overlay of the work that
+        observes, for as long as it is observed.
         """
+        pinned = self.through(self.overlay)
 
         async def load() -> list[T]:
-            return await self.find(query, sort=sort)
+            return await pinned.find(query, sort=sort)
 
-        return ChangeStreamObservable(load, self._watcher)
+        return ChangeStreamObservable(load, pinned._watcher)
 
     def observe_one(self, query: Mapping[str, Any] | None = None) -> ChangeStreamObservable[T | None]:
         """The first document matching ``query`` (or ``None``), again each time the collection changes."""
-        return ChangeStreamObservable(lambda: self.find_one(query), self._watcher)
+        pinned = self.through(self.overlay)
+        return ChangeStreamObservable(lambda: pinned.find_one(query), pinned._watcher)
 
     def observe_by_id(self, id: Any) -> ChangeStreamObservable[T | None]:  # noqa: A002
         """The document with ``id`` (or ``None``), again each time the collection changes."""
-        return ChangeStreamObservable(lambda: self.find_by_id(id), self._watcher)
+        pinned = self.through(self.overlay)
+        return ChangeStreamObservable(lambda: pinned.find_by_id(id), pinned._watcher)
 
     async def _watcher(self) -> list[tuple[DatabaseWatcher, str]]:
-        """What to watch: the collection; in a rehearsal also the rehearsal's collection and its tombstones."""
+        """What to watch: the collection; in a rehearsal or a branch also the collection and the tombstones of each
+        layer of its overlay."""
         connection = await self.mongodb.connections.connect(self.tenant, self.purpose)
         watcher = self.mongodb.watcher(connection)
-        if self.overlay is None:
+        overlay = self.overlay
+        if overlay is None:
             return [(watcher, self.name)]
-        watched = [(watcher, self.name), (watcher, self.overlay.collection(self.name))]
-        location = self.mongodb.tombstones(self.tenant, self.overlay.rehearsal, self.mongodb)
-        if location is not None:
-            tombstones = Connection(client=connection.client, database=location.database, key=connection.key)
-            watched.append((self.mongodb.watcher(tombstones), location.collection))
+        watched = [(watcher, self.name)]
+        for index, layer in enumerate(overlay.layers):
+            watched.append((watcher, overlay.apply(self.name, index)))
+            location = self.mongodb.tombstones(self.tenant, layer, self.mongodb)
+            if location is not None:
+                tombstones = Connection(client=connection.client, database=location.database, key=connection.key)
+                watched.append((self.mongodb.watcher(tombstones), location.collection))
         return watched
 
 
@@ -373,9 +426,12 @@ class MongoQuery(Generic[T]):
         skip = context.paging.skip if paged else 0
         limit = context.paging.page_size if paged else 0
         stored_filter = collection.filter(self.query)
-        if collection.overlay is not None:
-            counted = await collection._aggregate([*collection._window(stored_filter, []), {"$count": "count"}])
-            found = await collection._aggregate(collection._window(stored_filter, sort, skip, limit))
+        overlay = collection.overlay
+        if overlay is not None:
+            counted = await collection._aggregate(
+                overlay, [*collection._window(stored_filter, []), {"$count": "count"}]
+            )
+            found = await collection._aggregate(overlay, collection._window(stored_filter, sort, skip, limit))
             return [collection._read(stored) for stored in found], int(counted[0]["count"]) if counted else 0
 
         async def run(raw: AsyncCollection[Any]) -> tuple[list[T], int]:

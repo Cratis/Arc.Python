@@ -154,9 +154,19 @@ MongoDB(url=url, database="library", database_resolver=lambda tenant, m: f"{tena
 Naming a database is not authorizing the caller to use it: resolve the tenant safely and check membership in a
 policy. Changing the naming of a database in use is a data migration.
 
-## Rehearsals
+## Rehearsals and branches
 
 In a [rehearsal](rehearsals.md#read-models-in-a-rehearsal), a `Collection[T]` reads the rehearsal's read models, `{collection}~{rehearsal}`, on top of production's, less what the rehearsal removed. Writes go to production's collection. Outside a request, `mongodb.collection(Author, rehearsal="Staging")` reads through a rehearsal.
+
+A `Collection[T]` or `Database` Arc gives the work reads through the overlay current at each read, `current_read_model_overlay()`: one entered with `enter_read_model_overlay(...)`, such as a branch's, otherwise the rehearsal the work runs in. Any `ReadModelOverlay` can also be given directly:
+
+```python
+from cratis_arc.rehearsals import ReadModelOverlay
+
+simulated = mongodb.collection(Price, overlay=ReadModelOverlay.for_branch("simulation-42", None, fork_point=1200))
+```
+
+An observation keeps the overlay of the work that started it. Pass `tombstones=` to `MongoDB` when your Chronicle keeps what a rehearsal or branch removed elsewhere: it is called with the tenant and the `ReadModelOverlayLayer` and returns a `TombstoneLocation`.
 
 ## Place tenants on their own servers
 

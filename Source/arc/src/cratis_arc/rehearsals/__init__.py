@@ -30,6 +30,14 @@ from .model import (
     is_valid_rehearsal_name,
     physical_name,
 )
+from .overlays import (
+    PRODUCTION_OVERLAY,
+    ReadModelOverlay,
+    ReadModelOverlayLayer,
+    branch_suffix_for,
+    current_read_model_overlay,
+    enter_read_model_overlay,
+)
 from .resolution import (
     AVAILABILITY_OVERRIDE_PERMISSION_HEADER,
     AVAILABILITY_OVERRIDES_HEADER,
@@ -56,6 +64,7 @@ __all__ = [
     "AVAILABILITY_OVERRIDE_PERMISSION_HEADER",
     "BRANCH_HEADER",
     "PRODUCTION",
+    "PRODUCTION_OVERLAY",
     "REHEARSALS_KEY",
     "REHEARSAL_HEADER",
     "RESERVED_NAMES",
@@ -64,6 +73,8 @@ __all__ = [
     "InvalidRehearsalName",
     "OverridePermission",
     "PerRehearsal",
+    "ReadModelOverlay",
+    "ReadModelOverlayLayer",
     "Rehearsal",
     "RehearsalAccess",
     "RehearsalConfiguration",
@@ -79,8 +90,11 @@ __all__ = [
     "SwitchingPolicy",
     "SwitchingStatus",
     "bind_options",
+    "branch_suffix_for",
+    "current_read_model_overlay",
     "current_rehearsal",
     "detached_context",
+    "enter_read_model_overlay",
     "is_valid_rehearsal_name",
     "physical_name",
     "resolve_rehearsal",

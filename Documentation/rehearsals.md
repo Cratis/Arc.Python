@@ -333,7 +333,15 @@ Every `find`, `find_one`, `find_by_id`, `count` and paged query of a `Collection
 
 An observable query in a rehearsal watches production's collection, the rehearsal's and the record of what the rehearsal removed, and reads the overlaid collection again when any of them changes.
 
-Chronicle records what a rehearsal removed in `branch-tombstones` in the rehearsal's own event store database, `{database}+es+{namespace}~{rehearsal}`, where `{database}` is the `database` of the MongoDB integration and `{namespace}` the tenant (`Default` for the default tenant). Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere.
+Chronicle records what a rehearsal or branch removed with its event store data, and Arc reads it from there:
+
+| | MongoDB |
+| --- | --- |
+| Rehearsal | `branch-tombstones` in the rehearsal's own database, `{database}+es+{namespace}~{rehearsal}` |
+| Branch of production | `branch-tombstones~{branch}` in `{database}+es+{namespace}` |
+| Branch of a rehearsal | `branch-tombstones~{branch}` in the rehearsal's database |
+
+`{database}` is the `database` of the MongoDB integration, `{namespace}` the tenant (`Default` for the default tenant), `{rehearsal}` the rehearsal's lowercased name and `{branch}` the branch's suffix. Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere.
 
 Branches, temporary forks of the event store for simulations, are started through the Chronicle client's `event_store.branches`; Arc does not select them per request and ignores the `x-cratis-branch` header.
 
