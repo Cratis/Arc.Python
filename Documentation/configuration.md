@@ -36,6 +36,8 @@ arc = Arc(
 | `introspection` | `None` | `"anonymous"`, `"authenticated"` or `False`; `None` is anonymous in Development and authenticated elsewhere. See [Introspection](introspection.md) |
 | `trust_forwarded_identity_headers` | `None` | Authenticate from `x-ms-client-principal` headers; `None` trusts them in Development only |
 | `forwarded_identity` | `None` | Verify the identity AuthProxy forwards and signs: `ForwardedIdentityOptions(audience, keys)`. See [Signed forwarded identity](authorization-and-identity.md#signed-forwarded-identity) |
+| `forwarded_identity_v2` | `None` | Verify AuthProxy's ES256 signed forwarded identity v2 instead: `ForwardedIdentityV2Options(resource, audience, realm_issuer, public_keys, nonce_store, person_directory)`. Not together with `forwarded_identity`. See [Signed forwarded identity v2](authorization-and-identity.md#signed-forwarded-identity-v2) |
+| `forwarded_identity_client_certificate` | `None` | Read forwarded identity only from a connection on which AuthProxy presents its client certificate: `ForwardedIdentityClientCertificateOptions(required, trusted_certificate_authorities_path, allowed_dns_names, reload_interval=60.0)`. Required by `forwarded_identity_v2`. See [Require AuthProxy's client certificate](authorization-and-identity.md#require-authproxys-client-certificate) |
 | `on_behalf_of` | `None` | Verify the on-behalf sessions AuthProxy forwards: `OnBehalfOfOptions(issuer, audience, signing_keys)`. See [Acting on behalf of a user](authorization-and-identity.md#acting-on-behalf-of-a-user) |
 | `require_authentication_by_default` | `False` | Require an authenticated caller for everything not marked `allow_anonymous` |
 | `correlation_header` | `"X-Correlation-ID"` | The correlation id header |
