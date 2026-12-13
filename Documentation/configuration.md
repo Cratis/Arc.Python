@@ -36,6 +36,7 @@ arc = Arc(
 | `introspection` | `None` | `"anonymous"`, `"authenticated"` or `False`; `None` is anonymous in Development and authenticated elsewhere. See [Introspection](introspection.md) |
 | `trust_forwarded_identity_headers` | `None` | Authenticate from `x-ms-client-principal` headers; `None` trusts them in Development only |
 | `forwarded_identity` | `None` | Verify the identity AuthProxy forwards and signs: `ForwardedIdentityOptions(audience, keys)`. See [Signed forwarded identity](authorization-and-identity.md#signed-forwarded-identity) |
+| `on_behalf_of` | `None` | Verify the on-behalf sessions AuthProxy forwards: `OnBehalfOfOptions(issuer, audience, signing_keys)`. See [Acting on behalf of a user](authorization-and-identity.md#acting-on-behalf-of-a-user) |
 | `require_authentication_by_default` | `False` | Require an authenticated caller for everything not marked `allow_anonymous` |
 | `correlation_header` | `"X-Correlation-ID"` | The correlation id header |
 | `query_http_method` | `True` | Serve the RFC `QUERY` method beside `GET` on query routes |

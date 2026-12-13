@@ -62,8 +62,9 @@ class BorrowBook(BaseModel):
 ```
 
 A handler returns an event, a tuple or a list of events. They are appended to the event log of the tenant's namespace
-with the request's correlation id, the caller as identity, and a `Command` causation naming the command. The event
-source id is, in order:
+with the request's correlation id, the caller as identity (in an
+[on-behalf session](authorization-and-identity.md#acting-on-behalf-of-a-user) the actor, on behalf of the represented
+user), and a `Command` causation naming the command. The event source id is, in order:
 
 1. the field marked `Field(json_schema_extra={"key": True})`, or named by `@command(event_source_id="field")`;
 2. a field named `id` typed as a concept;

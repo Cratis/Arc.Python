@@ -6,7 +6,7 @@
 import asyncio
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from chronicle_library.books import (
@@ -309,3 +309,23 @@ async def test_a_branch_of_production_sees_an_instance_production_changed_after_
     finally:
         await chronicle.stop()
         await mongodb.close()
+
+
+async def test_an_actor_on_behalf_of_a_user_is_recorded_as_the_cause_on_behalf_of_the_user() -> None:
+    chronicle = Chronicle(CONNECTION_STRING or "", event_store=f"arc-python-{uuid.uuid4().hex[:8]}")
+    arc = Arc("Library", packages=["chronicle_library"]).use(chronicle)
+    await chronicle.start()
+    try:
+        represented = replace(user("user-id", "User"), actor=user("support-person-id", "Support"))
+        book = BookId(uuid.uuid4())
+        added = await Scenario(arc, principal=represented).execute(
+            AddBook(id=book, title="Dune", isbn=uuid.uuid4().hex)
+        )
+        assert added.is_success, added.to_wire()
+        production = await chronicle.event_stores.get("Default")  # type: ignore[union-attr]
+        [event] = await production.event_log.get_for_event_source_id(str(book.value))
+        caused_by = event.context.caused_by
+        assert caused_by is not None and caused_by.subject == "support-person-id"
+        assert caused_by.on_behalf_of is not None and caused_by.on_behalf_of.subject == "user-id"
+    finally:
+        await chronicle.stop()

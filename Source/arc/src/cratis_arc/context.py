@@ -30,7 +30,11 @@ class Claim:
 
 @dataclass(frozen=True)
 class Principal:
-    """The caller. ``ANONYMOUS`` when no authentication handler recognized the request."""
+    """The caller. ``ANONYMOUS`` when no authentication handler recognized the request.
+
+    ``actor`` is who acts on the caller's behalf in an on-behalf session, such as a support person: the caller is the
+    represented user, whose roles authorize the request; the actor's never do.
+    """
 
     id: str = ""
     name: str = ""
@@ -39,6 +43,12 @@ class Principal:
     is_authenticated: bool = False
     identity_provider: str = ""
     raw: Mapping[str, Any] = field(default_factory=dict)
+    actor: Principal | None = None
+
+    @property
+    def is_acted_on_behalf_of(self) -> bool:
+        """Whether an actor acts on behalf of this principal."""
+        return self.actor is not None
 
     def is_in_role(self, role: str) -> bool:
         return role in self.roles

@@ -70,6 +70,8 @@ A request asks for a rehearsal with the `x-cratis-rehearsal` header. Arc resolve
 | Behind AuthProxy (`forwarded_identity`) | What AuthProxy's signed `v3` proof covers; see [Confirming a selection for AuthProxy](#confirming-a-selection-for-authproxy) |
 | Any other environment | The header when `allow_rehearsal_switching` is on and the caller [may select the rehearsal](#who-may-select-a-rehearsal) |
 
+An [on-behalf session](authorization-and-identity.md#acting-on-behalf-of-a-user) is pinned: it runs only in the rehearsal a `v3` proof carries, and a rehearsal header it sends itself is refused as `not-proven`, in Development too.
+
 A request that asks for a rehearsal it may not use is refused with `403 Forbidden` and a body that says why. A WebSocket handshake is closed with `1008`. The request is never silently run in production instead. The header must be sent once, with a declared name; the name is matched without regard to case. The `x-cratis-branch` header is never read.
 
 ```json

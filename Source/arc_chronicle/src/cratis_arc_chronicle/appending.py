@@ -132,10 +132,17 @@ def event_source_id_for(command: Any, descriptor: CommandDescriptor, response: A
 
 
 def _identity_of(principal: Principal) -> Identity | None:
+    """Who caused the events: the caller, or in an on-behalf session the actor on behalf of the caller, as Arc on
+    .NET records it."""
     if not principal.is_authenticated:
         return None
     name = principal.name or principal.id
-    return Identity(subject=principal.id, name=name, user_name=name)
+    caller = Identity(subject=principal.id, name=name, user_name=name)
+    actor = principal.actor
+    if actor is None:
+        return caller
+    actor_name = actor.name or actor.id
+    return Identity(subject=actor.id, name=actor_name, user_name=actor_name, on_behalf_of=caller)
 
 
 def _describe(sequence_number: int) -> str:
