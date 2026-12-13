@@ -200,7 +200,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cratis-arc", editable = "Source/arc" },
-    { name = "cratis-chronicle", git = "https://github.com/Cratis/Chronicle.Python?rev=5ea4e7090eb686e0f18c7f911b35d7bd952e6970" },
+    { name = "cratis-chronicle", git = "https://github.com/Cratis/Chronicle.Python?rev=78b92719874785f7d9dc01ab9d2ef5dd166381cf" },
 ]
 
 [[package]]
@@ -220,8 +220,8 @@ requires-dist = [
 
 [[package]]
 name = "cratis-chronicle"
-version = "0.0.1.dev128+g5ea4e7090"
-source = { git = "https://github.com/Cratis/Chronicle.Python?rev=5ea4e7090eb686e0f18c7f911b35d7bd952e6970#5ea4e7090eb686e0f18c7f911b35d7bd952e6970" }
+version = "1.0.1.dev43+g78b927198"
+source = { git = "https://github.com/Cratis/Chronicle.Python?rev=78b92719874785f7d9dc01ab9d2ef5dd166381cf#78b92719874785f7d9dc01ab9d2ef5dd166381cf" }
 dependencies = [
     { name = "cratis-chronicle-contracts" },
     { name = "grpcio" },
@@ -230,8 +230,8 @@ dependencies = [
 
 [[package]]
 name = "cratis-chronicle-contracts"
-version = "19.210.2.dev5+g22bf22ef9"
-source = { git = "https://github.com/Cratis/Chronicle?subdirectory=Source%2FClients%2FPython&rev=main#22bf22ef9e3ec27ab2de29c87ec64381a404177b" }
+version = "19.241.1.dev1+g8306d873f"
+source = { git = "https://github.com/Cratis/Chronicle?subdirectory=Source%2FClients%2FPython&rev=main#8306d873f692c3f43989afd496ecafa7d856d0ca" }
 dependencies = [
     { name = "grpcio" },
     { name = "protobuf" },
