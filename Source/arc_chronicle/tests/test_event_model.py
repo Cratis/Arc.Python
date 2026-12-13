@@ -2,6 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 from chronicle_library.books import (
+    AddedBooks,
     BookAdded,
     BookBorrowed,
     BookLoans,
@@ -25,8 +26,11 @@ def test_the_artifacts_of_the_application_are_contributed() -> None:
 
     ids = {c.type: c.id for c in contribution.event_types}
     assert ids[BookAdded] == "book-added" and ids[BookBorrowed] == "BookBorrowed"
-    [reactor] = contribution.reactors
-    assert (reactor.type, reactor.handles, reactor.id) == (LoanNotifications, (BookBorrowed,), "LoanNotifications")
+    reactors = sorted(contribution.reactors, key=lambda r: r.id)
+    assert [(r.type, r.handles, r.id) for r in reactors] == [
+        (AddedBooks, (BookAdded,), "AddedBooks"),
+        (LoanNotifications, (BookBorrowed,), "LoanNotifications"),
+    ]
     by_type = {p.type: p for p in contribution.projections}
     reducer = by_type[BookLoansReducer]
     assert (reducer.kind, reducer.read_model) == ("reducer", BookLoans)

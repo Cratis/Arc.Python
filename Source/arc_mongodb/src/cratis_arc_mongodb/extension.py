@@ -17,6 +17,7 @@ from .connections import Connection, ConnectionResolution, Connections
 from .naming import NamingPolicy, NamingPolicyName
 from .naming import naming_policy as resolve_naming_policy
 from .observation import DatabaseWatcher
+from .overlay import TombstoneLocator, chronicle_tombstones
 
 if TYPE_CHECKING:
     from cratis_arc.application import Arc
@@ -66,6 +67,8 @@ class MongoDB:
         max_pool_size: Connections per server and identity; the driver's default when ``None``.
         poll_interval: Seconds between re-runs of observable queries when the server has no change streams. ``None``
             (default) fails such queries with :class:`~cratis_arc_mongodb.ChangeStreamsNotSupported` instead.
+        tombstones: ``(tenant, rehearsal, mongodb) -> TombstoneLocation | None``: where the read models a rehearsal
+            removed are recorded. Defaults to where Chronicle keeps them (:func:`chronicle_tombstones`).
         client_options: Further keyword arguments for ``pymongo.AsyncMongoClient``.
     """
 
@@ -82,6 +85,7 @@ class MongoDB:
         max_pool_size: int | None = None,
         poll_interval: float | None = None,
         client_options: Mapping[str, Any] | None = None,
+        tombstones: TombstoneLocator | None = None,
     ) -> None:
         resolved_url = url or os.environ.get("MONGODB_URL", "")
         if not resolved_url and server_resolver is None:
@@ -100,6 +104,7 @@ class MongoDB:
         self.max_pool_size = max_pool_size
         self.poll_interval = poll_interval
         self.client_options = dict(client_options or {})
+        self.tombstones: TombstoneLocator = tombstones or chronicle_tombstones
         self.connections = Connections(self)
         self._watchers: dict[tuple[str, str], DatabaseWatcher] = {}
 
@@ -113,16 +118,20 @@ class MongoDB:
         arc.on_shutdown(self.close)
 
     def resolve_service(self, annotation: Any, context: ArcContext) -> Any:
-        """Resolve ``Collection[T]``, ``Database`` and ``AsyncMongoClient`` for the tenant of ``context``."""
+        """Resolve ``Collection[T]``, ``Database`` and ``AsyncMongoClient`` for the tenant of ``context``; in a
+        rehearsal, collections read the rehearsal's read models on top of production's."""
+        from cratis_arc.rehearsals.resolution import rehearsal_of
         from pymongo import AsyncMongoClient
 
         tenant = context.tenant_id
+        rehearsal = rehearsal_of(context).rehearsal
+        physical = rehearsal.physical_name if rehearsal is not None else None
         origin = get_origin(annotation)
         if origin is Collection:
             (document_type,) = get_args(annotation)
-            return self.collection(document_type, tenant)
+            return self.collection(document_type, tenant, rehearsal=physical)
         if annotation is Database:
-            return self.database_for(tenant)
+            return self.database_for(tenant, rehearsal=physical)
         if annotation is AsyncMongoClient or origin is AsyncMongoClient:
             return self.connections.base_client()
         return Services.NOT_RESOLVED
@@ -130,14 +139,20 @@ class MongoDB:
     # -- access ------------------------------------------------------------------------------------------------
 
     def collection(
-        self, document_type: type[T], tenant: str | None = None, *, name: str | None = None
+        self,
+        document_type: type[T],
+        tenant: str | None = None,
+        *,
+        name: str | None = None,
+        rehearsal: str | None = None,
     ) -> Collection[T]:
-        """The typed collection of ``document_type`` for ``tenant``, outside a command or query (jobs, startup)."""
-        return Collection(self, document_type, tenant, name=name)
+        """The typed collection of ``document_type`` for ``tenant``, outside a command or query (jobs, startup).
+        With ``rehearsal``, reads see that rehearsal's read models on top of production's."""
+        return Collection(self, document_type, tenant, name=name, rehearsal=rehearsal.lower() if rehearsal else None)
 
-    def database_for(self, tenant: str | None = None) -> Database:
-        """The database of ``tenant``."""
-        return Database(self, tenant)
+    def database_for(self, tenant: str | None = None, *, rehearsal: str | None = None) -> Database:
+        """The database of ``tenant``; with ``rehearsal``, its collections read through that rehearsal."""
+        return Database(self, tenant, rehearsal=rehearsal.lower() if rehearsal else None)
 
     def watcher(self, connection: Connection) -> DatabaseWatcher:
         """The shared change stream of a connection's database."""

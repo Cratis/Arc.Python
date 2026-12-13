@@ -7,11 +7,15 @@ A request asks for a rehearsal with ``x-cratis-rehearsal`` and carries its avail
 ``x-cratis-availability-overrides``:
 
 * a Development host accepts both as sent, with the ``widen`` override permission;
-* any other host accepts a rehearsal when the application allows rehearsal switching and its switching policy allows
-  the caller, and applies the overrides as far as the policy's override permission goes.
+* behind AuthProxy (``ArcOptions.forwarded_identity``), only what a verified ``v3`` forwarded identity proof covers
+  is accepted: the rehearsal, the overrides and their permission AuthProxy confirmed with the application. A
+  rehearsal header no proof covers is refused as ``not-proven``;
+* any other host accepts a rehearsal when the application allows rehearsal switching, the rehearsal is available to
+  the caller and the caller satisfies its policy. Overrides apply only inside a rehearsal that lets the caller use
+  them, as far as its permission goes; production always runs as declared.
 
-A rehearsal that is not allowed is refused with ``403``; it is never silently run in production. The
-``x-cratis-branch`` header is never read.
+A rehearsal that is not allowed is refused with ``403`` and a body saying why (``{"refusal": "not-available"}``);
+it is never silently run in production. The ``x-cratis-branch`` header is never read.
 """
 
 from __future__ import annotations
@@ -26,11 +30,12 @@ from typing import TYPE_CHECKING
 
 from ..auditing import AuditAction, AuditRecord, record_audit, tag_request
 from .model import PRODUCTION, OverridePermission, RehearsalContext, RehearsalTrust, is_valid_rehearsal_name
-from .switching import can_select, override_permission_for
+from .switching import override_permission_in, refusal_for
 
 if TYPE_CHECKING:
     from ..application import Arc
     from ..context import ArcContext, Principal
+    from ..forwarded_identity import ForwardedRehearsalProof
 
 __all__ = [
     "AVAILABILITY_OVERRIDES_HEADER",
@@ -41,6 +46,7 @@ __all__ = [
     "RehearsalResolution",
     "admit",
     "current_rehearsal",
+    "detached_context",
     "entered_rehearsal",
     "rehearsal_of",
     "resolve_rehearsal",
@@ -53,11 +59,12 @@ BRANCH_HEADER = "x-cratis-branch"
 """Never selectable from outside; Arc ignores it from callers."""
 AVAILABILITY_OVERRIDES_HEADER = "x-cratis-availability-overrides"
 AVAILABILITY_OVERRIDE_PERMISSION_HEADER = "x-cratis-availability-override-permission"
-"""Written by AuthProxy under its forwarded identity proof; Arc for Python does not verify the proof and ignores it."""
+"""Written by AuthProxy under its forwarded identity proof; read only through a verified ``v3`` proof."""
 
 
 class RehearsalRefusal(enum.Enum):
-    """Why the rehearsal of a request was refused."""
+    """Why the rehearsal of a request was refused. :attr:`wire` is what the ``403`` body and the confirmation
+    endpoint say."""
 
     MALFORMED = "Malformed"
     """The header is sent more than once or is not a valid rehearsal name."""
@@ -66,7 +73,28 @@ class RehearsalRefusal(enum.Enum):
     SWITCHING_NOT_ALLOWED = "SwitchingNotAllowed"
     """The application lock, ``allow_rehearsal_switching``, is closed."""
     NOT_PERMITTED = "NotPermitted"
-    """The switching policy does not allow the caller."""
+    """The caller does not satisfy the rehearsal's policy, or the rehearsal declares no gate: ask the application
+    owner."""
+    NOT_AVAILABLE = "NotAvailable"
+    """The rehearsal is not available to the caller: ask the operator."""
+    NOT_PROVEN = "NotProven"
+    """Behind AuthProxy, no verified forwarded identity proof covers the rehearsal header."""
+
+    @property
+    def wire(self) -> str:
+        """``not-available``, ``forbidden``, ``switching-not-allowed``, ``not-proven`` or ``undeclared`` (also for a
+        malformed header)."""
+        return _WIRE[self]
+
+
+_WIRE = {
+    RehearsalRefusal.MALFORMED: "undeclared",
+    RehearsalRefusal.UNDECLARED: "undeclared",
+    RehearsalRefusal.SWITCHING_NOT_ALLOWED: "switching-not-allowed",
+    RehearsalRefusal.NOT_PERMITTED: "forbidden",
+    RehearsalRefusal.NOT_AVAILABLE: "not-available",
+    RehearsalRefusal.NOT_PROVEN: "not-proven",
+}
 
 
 @dataclass(frozen=True)
@@ -114,10 +142,15 @@ def _accept(
 
 
 async def resolve_rehearsal(
-    arc: Arc, rehearsal_values: Sequence[str], override_values: Sequence[str], principal: Principal
+    arc: Arc,
+    rehearsal_values: Sequence[str],
+    override_values: Sequence[str],
+    context: ArcContext,
+    proof: ForwardedRehearsalProof | None = None,
 ) -> RehearsalResolution:
     """Resolve what a request runs in from the values of its ``x-cratis-rehearsal`` and
-    ``x-cratis-availability-overrides`` headers (every value, as sent) and its authenticated caller."""
+    ``x-cratis-availability-overrides`` headers (every value, as sent), its context (the authenticated caller and the
+    tenant, still in production) and what a verified forwarded identity proof covers."""
     requested, malformed = _read(rehearsal_values)
     overrides, overrides_malformed = _read(override_values)
     if overrides_malformed:
@@ -125,23 +158,37 @@ async def resolve_rehearsal(
     if malformed or (requested is not None and not is_valid_rehearsal_name(requested)):
         return RehearsalResolution(refusal=RehearsalRefusal.MALFORMED, requested=requested)
 
+    if proof is not None:
+        wire = {p.value: p for p in OverridePermission}
+        permission = wire.get(proof.availability_override_permission or "", OverridePermission.NONE)
+        proven = proof.rehearsal is not None or proof.availability_overrides is not None
+        trust = RehearsalTrust.PROOF if proven else RehearsalTrust.DEFAULT
+        return _accept(arc, proof.rehearsal, proof.availability_overrides, permission, trust, overrides_malformed)
+
     if arc.options.is_development:
         return _accept(
             arc, requested, overrides, OverridePermission.WIDEN, RehearsalTrust.DEVELOPMENT, overrides_malformed
         )
 
-    permission = await override_permission_for(arc, principal)
+    if arc.options.forwarded_identity is not None:
+        # Behind AuthProxy only what the proof covers is trusted. AuthProxy strips these headers from callers.
+        if requested is not None:
+            return RehearsalResolution(refusal=RehearsalRefusal.NOT_PROVEN, requested=requested)
+        dropped = overrides is not None or overrides_malformed
+        return _accept(arc, None, None, OverridePermission.NONE, RehearsalTrust.DEFAULT, dropped)
+
     if requested is None:
-        trust = RehearsalTrust.DEFAULT if overrides is None else RehearsalTrust.POLICY
-        return _accept(arc, None, overrides, permission, trust, overrides_malformed)
+        # Production always runs as declared: overrides are only possible inside a rehearsal.
+        dropped = overrides is not None or overrides_malformed
+        return _accept(arc, None, None, OverridePermission.NONE, RehearsalTrust.DEFAULT, dropped)
 
     rehearsal = arc.rehearsals.get(requested)
     if rehearsal is None:
         return RehearsalResolution(refusal=RehearsalRefusal.UNDECLARED, requested=requested)
-    if not arc.options.switching.allow_rehearsal_switching:
-        return RehearsalResolution(refusal=RehearsalRefusal.SWITCHING_NOT_ALLOWED, requested=requested)
-    if not await can_select(arc, principal, rehearsal):
-        return RehearsalResolution(refusal=RehearsalRefusal.NOT_PERMITTED, requested=requested)
+    refusal = await refusal_for(arc, context, rehearsal)
+    if refusal is not None:
+        return RehearsalResolution(refusal=refusal, requested=requested)
+    permission = await override_permission_in(arc, context, rehearsal)
     return _accept(arc, rehearsal.name, overrides, permission, RehearsalTrust.POLICY, overrides_malformed)
 
 
@@ -150,7 +197,8 @@ def _subject(principal: Principal) -> str | None:
 
 
 async def admit(arc: Arc, resolution: RehearsalResolution, context: ArcContext, path: str) -> bool:
-    """Admit a resolved request: log dropped overrides and refusals, tag the span and audit a non-default context.
+    """Admit a resolved request: log dropped overrides and refusals, tag the span and audit a non-default context or
+    a refused rehearsal.
 
     Returns whether the request may continue; a refused one is answered with ``403``.
     """
@@ -159,12 +207,21 @@ async def admit(arc: Arc, resolution: RehearsalResolution, context: ArcContext, 
     if resolution.context is None:
         # Only a valid name is logged, so a caller cannot write arbitrary text into the logs.
         name = resolution.requested if is_valid_rehearsal_name(resolution.requested) else None
-        logger.warning(
-            "The rehearsal '%s' was refused for %s: %s",
-            name,
-            path,
-            resolution.refusal.value if resolution.refusal else "",
-        )
+        refusal = resolution.refusal
+        logger.warning("The rehearsal '%s' was refused for %s: %s", name, path, refusal.value if refusal else "")
+        # An anonymous caller or a header that cannot name a rehearsal could otherwise write arbitrary entries into
+        # the audit trail.
+        if refusal is not None and refusal is not RehearsalRefusal.MALFORMED and context.principal.is_authenticated:
+            await record_audit(
+                arc,
+                AuditRecord(
+                    AuditAction.REHEARSAL_SELECTION_REFUSED,
+                    _subject(context.principal),
+                    context.tenant_id,
+                    name,
+                    refusal=refusal.wire,
+                ),
+            )
         return False
     rehearsal = resolution.context
     tag_request(context.tenant_id, rehearsal.name, rehearsal.is_non_default)
@@ -212,6 +269,25 @@ def enter(context: RehearsalContext) -> Iterator[RehearsalContext]:
         yield context
     finally:
         _entered.reset(token)
+
+
+def detached_context(rehearsal: RehearsalContext) -> contextvars.Context:
+    """A copy of the current context with no current operation and ``rehearsal`` entered, for work that outlives the
+    operation that starts it, such as the reactors of an event store opened during a request.
+
+    Run a task in it with ``asyncio.create_task(work, context=detached_context(rehearsal))``; the tasks that task
+    starts run in it too.
+    """
+    from ..context import set_current_context
+
+    context = contextvars.copy_context()
+
+    def prepare() -> None:
+        set_current_context(None)
+        _entered.set(rehearsal)
+
+    context.run(prepare)
+    return context
 
 
 def rehearsal_of(context: ArcContext | None) -> RehearsalContext:

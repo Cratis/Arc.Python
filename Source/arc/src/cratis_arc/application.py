@@ -29,6 +29,7 @@ from .descriptors import (
     describe_query,
     describe_read_model,
 )
+from .forwarded_identity import ForwardedIdentityOptions, SignedForwardedIdentityHandler
 from .identity import (
     DevelopmentHeader,
     DevelopmentTenant,
@@ -43,8 +44,8 @@ from .naming import DisplayStyle
 from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
-from .rehearsals.model import Rehearsal, RehearsalContext, Rehearsals, RehearsalTrust
-from .rehearsals.switching import RolesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
+from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
+from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
 from .responses import ResponseValueHandler
 from .services import Services
 from .tenancy import TenancyOptions
@@ -82,8 +83,10 @@ class ArcOptions:
             ``Production``.
         introspection: ``"anonymous"``, ``"authenticated"``, or ``False`` to remove the discovery routes.
             ``None`` serves them anonymously in Development and to authenticated callers elsewhere.
-        trust_forwarded_identity_headers: Authenticate from ``x-ms-client-principal`` headers (Azure, Lens). Only
-            behind ingress that strips them from clients. ``None`` trusts them in Development only.
+        trust_forwarded_identity_headers: Authenticate from unsigned ``x-ms-client-principal`` headers (Azure, Lens).
+            Only behind ingress that strips them from clients. ``None`` trusts them in Development only.
+        forwarded_identity: Verify the identity AuthProxy forwards and signs (:class:`ForwardedIdentityOptions`).
+            Behind AuthProxy a request runs in a rehearsal only under its ``v3`` proof.
         correlation_header: The correlation header name.
         query_http_method: ``True`` registers the RFC ``QUERY`` method beside ``GET`` on query routes.
         display_names: How declared ids are shown by the structure and the event model.
@@ -102,6 +105,7 @@ class ArcOptions:
     environment: str = field(default_factory=_environment_from_variables)
     introspection: Literal["anonymous", "authenticated", False] | None = None
     trust_forwarded_identity_headers: bool | None = None
+    forwarded_identity: ForwardedIdentityOptions | None = None
     correlation_header: str = "X-Correlation-ID"
     query_http_method: bool = True
     display_names: DisplayStyle = "pascal_case"
@@ -295,9 +299,32 @@ class Arc:
     # -- rehearsals ---------------------------------------------------------------------------------------------
 
     def with_rehearsal(
-        self, name: str, *, description: str = "", grants: Iterable[str] = (), suspends: Iterable[str] = ()
+        self,
+        name: str,
+        *,
+        description: str = "",
+        grants: Iterable[str] = (),
+        suspends: Iterable[str] = (),
+        available_for: str | Sequence[str] | None = None,
+        available: Mapping[str, Any] | Sequence[Any] | None = None,
+        authorize: str | Callable[..., Any] | None = None,
+        overrides: RehearsalOverrides | None = None,
+        allow_merge: bool = False,
     ) -> Arc:
-        """Declare a rehearsal: a stage inside the production deployment a caller may select per request.
+        """Declare a rehearsal: a stage inside the production deployment a caller may select per request::
+
+            arc.with_rehearsal(
+                "Staging",
+                available_for="Rehearsers",
+                authorize="RehearsalUsers",
+                overrides=RehearsalOverrides.allow("narrow", available_for="Testers", authorize="RehearsalUsers"),
+                grants=["Preview"],
+                suspends=["Payments/Settlement"],
+            )
+
+        Outside Development a caller may select it when the application allows rehearsal switching, the rehearsal
+        is available to the caller and the caller satisfies its policy. With neither ``available_for``/``available``
+        nor ``authorize``, nobody may select it outside Development.
 
         Args:
             name: A letter, then up to 31 letters, digits or dashes; unique without regard to case; not
@@ -305,23 +332,54 @@ class Arc:
             description: What the rehearsal is for, shown by tooling.
             grants: Audiences every caller holds while in the rehearsal.
             suspends: Module, feature or slice paths suspended in the rehearsal; never overridable.
+            available_for: Audiences of which the caller must hold one to select it. The caller's audiences are
+                evaluated as in production, so neither ``grants`` nor rehearsal-level grants count.
+            available: Further availability gates, every one of which must hold: expressions such as
+                ``gate_of(not_="Suspended", when=...)`` from :mod:`cratis_arc.availability`.
+            authorize: The policy the caller must satisfy: the name of a policy added with :meth:`add_policy`, or a
+                policy ``(context) -> bool | str | None``.
+            overrides: Who may override availability inside the rehearsal and how far:
+                :meth:`RehearsalOverrides.allow`. Without it, nobody may outside Development.
+            allow_merge: Let Chronicle merge the rehearsal into production. Off unless opted in.
 
         Raises:
             InvalidRehearsalName: The name is not valid or is reserved.
             DuplicateRehearsal: A rehearsal with the same name is declared.
         """
-        self.rehearsals.add(Rehearsal.declare(name, description=description, grants=grants, suspends=suspends))
+        self.rehearsals.add(
+            Rehearsal.declare(
+                name,
+                description=description,
+                grants=grants,
+                suspends=suspends,
+                available_for=available_for,
+                available=available,
+                authorize=authorize,
+                overrides=overrides,
+                allow_merge=allow_merge,
+            )
+        )
+        return self
+
+    def add_policy(self, name: str, policy: Callable[..., Any]) -> Arc:
+        """Add an authorization policy by name, ``(context) -> bool | str | None``, for what refers to a policy by
+        name, such as a rehearsal's ``authorize``."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A policy needs a name")
+        if not callable(policy):
+            raise TypeError(f"A policy is callable, got {policy!r}")
+        self.authorization.policies[name.strip()] = policy
         return self
 
     @property
     def switching_policy(self) -> SwitchingPolicy:
-        """The switching policy: the one set with :meth:`use_switching_policy`, else the roles in
-        ``options.switching``."""
-        return self._switching_policy or RolesSwitchingPolicy(self.options.switching)
+        """The switching policy: the one set with :meth:`use_switching_policy`, else the gates each rehearsal
+        declares (:class:`~cratis_arc.rehearsals.GatesSwitchingPolicy`)."""
+        return self._switching_policy or GatesSwitchingPolicy(self)
 
     def use_switching_policy(self, policy: SwitchingPolicy) -> Arc:
-        """Decide who may select a rehearsal and how far a caller may override availability. The application lock,
-        ``options.switching.allow_rehearsal_switching``, is checked before the policy is asked."""
+        """Decide who may select a rehearsal and how far a caller may override availability inside one. The
+        application lock, ``options.switching.allow_rehearsal_switching``, is checked before the policy is asked."""
         self._switching_policy = policy
         return self
 
@@ -450,6 +508,16 @@ class Arc:
                 raise RuntimeError(f"Only one identity details provider may exist, found: {names}")
             self.identity_provider = providers[0] if providers else None
 
+        forwarded = self.options.forwarded_identity
+        if forwarded is not None and not any(
+            isinstance(h, SignedForwardedIdentityHandler) for h in self.authentication_handlers
+        ):
+            # First, so a forwarded credential is authenticated by its signature or not at all.
+            tenancy = self.options.tenancy
+            tenant_header = tenancy.header if tenancy.resolver == "header" else None
+            self.authentication_handlers.insert(
+                0, SignedForwardedIdentityHandler(forwarded, tenant_header=tenant_header)
+            )
         if self.options.trusts_forwarded_identity and not any(
             isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
         ):

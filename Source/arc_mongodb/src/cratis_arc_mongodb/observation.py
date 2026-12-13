@@ -224,7 +224,7 @@ class DatabaseWatcher:
 
 
 class ChangeStreamObservable(ObservableSubject[T]):
-    """An observable query result that runs ``load`` again whenever ``collection`` changes.
+    """An observable query result that runs ``load`` again whenever one of the watched collections changes.
 
     It starts when awaited (``await authors.observe()``, so an HTTP snapshot has a value at once) or when its first
     subscriber arrives, and stops following the change stream when the last subscriber leaves.
@@ -233,12 +233,12 @@ class ChangeStreamObservable(ObservableSubject[T]):
     def __init__(
         self,
         load: Callable[[], Awaitable[T]],
-        watcher: Callable[[], Awaitable[tuple[DatabaseWatcher, str]]],
+        watcher: Callable[[], Awaitable[list[tuple[DatabaseWatcher, str]]]],
     ) -> None:
         super().__init__()
         self._load = load
         self._watcher_factory = watcher
-        self._watcher: tuple[DatabaseWatcher, str] | None = None
+        self._watched: list[tuple[DatabaseWatcher, str]] = []
         self._changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._start_lock = asyncio.Lock()
@@ -254,15 +254,14 @@ class ChangeStreamObservable(ObservableSubject[T]):
         async with self._start_lock:
             if self._task is not None:
                 return self
-            watcher, collection = await self._watcher_factory()
             # Listen before loading, so a change between the load and the stream opening is not missed.
-            await watcher.add(collection, self._changed.set)
-            self._watcher = (watcher, collection)
             try:
+                for watcher, collection in await self._watcher_factory():
+                    await watcher.add(collection, self._changed.set)
+                    self._watched.append((watcher, collection))
                 self._emit(await self._load())
             except BaseException:
-                watcher.remove(collection, self._changed.set)
-                self._watcher = None
+                self._unwatch()
                 raise
             self._changed.clear()
             self._task = asyncio.create_task(self._follow(), name="arc-mongodb-observe")
@@ -285,11 +284,13 @@ class ChangeStreamObservable(ObservableSubject[T]):
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        if self._watcher is not None:
-            watcher, collection = self._watcher
-            self._watcher = None
-            watcher.remove(collection, self._changed.set)
+        self._unwatch()
         await super().close()
+
+    def _unwatch(self) -> None:
+        watched, self._watched = self._watched, []
+        for watcher, collection in watched:
+            watcher.remove(collection, self._changed.set)
 
     def _emit(self, value: T) -> None:
         encoded = encode(value)

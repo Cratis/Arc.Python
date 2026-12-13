@@ -10,6 +10,7 @@ from cratis_arc_chronicle import Chronicle, ChronicleAudit, artifacts_of
 from cratis_arc_chronicle.auditing import (
     AUDIT_EVENT_TYPES,
     NonDefaultContextAccepted,
+    RehearsalRevalidationRefused,
     RehearsalSelectionConfirmed,
     to_event,
 )
@@ -37,6 +38,13 @@ def test_every_action_has_an_event_named_like_it() -> None:
     assert {a.event_name for a in AuditAction} == {event_type_of(t).id for t in AUDIT_EVENT_TYPES.values()}
     record = AuditRecord(AuditAction.REHEARSAL_SELECTION_CONFIRMED, "ada", None, "Staging", "narrow")
     assert to_event(record) == RehearsalSelectionConfirmed(tenant="", rehearsal="Staging", detail="narrow")
+
+
+def test_a_refusal_says_why() -> None:
+    record = AuditRecord(AuditAction.REHEARSAL_REVALIDATION_REFUSED, "ada", "acme", "Staging", "none", "not-available")
+    assert to_event(record) == RehearsalRevalidationRefused(
+        tenant="acme", rehearsal="Staging", detail="none", refusal="not-available"
+    )
 
 
 def test_chronicle_records_with_the_default_and_appends_to_the_production_namespace() -> None:

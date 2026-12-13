@@ -26,7 +26,7 @@ from ..context import ArcContext, QueryContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
 from ..introspection import commands_catalog, identity_details_schema, queries_catalog
-from ..rehearsals.endpoints import LIST_ROUTE, SELECTABLE_ROUTE, selectable_route
+from ..rehearsals.endpoints import LIST_ROUTE, SELECTABLE_ROUTE, list_rehearsals, selectable_route
 from ..rehearsals.switching import switching_status
 from ..results import CommandResult, QueryResult, ValidationResult
 from ..structure import application_structure
@@ -97,7 +97,7 @@ class ArcHost:
         context = await build_context(self.arc, connection)
         if isinstance(context, RehearsalRefused):
             return ArcResponse(
-                {"message": "The requested rehearsal is not allowed."},
+                {"refusal": context.refusal},
                 status_code=403,
                 headers={self.arc.options.correlation_header: str(context.correlation_id)},
             )
@@ -302,12 +302,12 @@ class ArcHost:
             "/.cratis/queries": lambda: queries_catalog(self.arc),
             "/.cratis/identity-details/schema": lambda: identity_details_schema(self.arc),
             "/.cratis/structure": lambda: application_structure(self.arc),
-            LIST_ROUTE: lambda: [rehearsal.to_wire() for rehearsal in self.arc.rehearsals],
         }
         per_user: dict[str, Callable[[ArcContext], Awaitable[Any]]] = {
             "/.cratis/users": self.users,
             "/.cratis/tenants": self.tenants,
             "/.cratis/context": self.development_context,
+            LIST_ROUTE: list_rehearsals,
         }
         if method != "GET" or (path not in catalogs and path not in per_user):
             return None
@@ -362,14 +362,17 @@ class ArcHost:
         headers = {"Cache-Control": "no-store, private", "Vary": "cookie"}
         context = await self.context_or_401(request)
         if isinstance(context, Response):
-            return Response(status_code=403 if context.status_code == 403 else 401, headers=headers)
+            if context.status_code == 403:
+                context.headers.update(headers)
+                return context
+            return Response(status_code=401, headers=headers)
         identity = await resolve_identity(self.arc.identity_provider, context)
         if identity.status != 200:
             response = Response(status_code=identity.status, headers=headers)
         else:
             body = identity.to_wire()
             body["rehearsal"] = context.rehearsal.name
-            body["switching"] = (await switching_status(self.arc, context.principal)).to_wire()
+            body["switching"] = (await switching_status(self.arc, context)).to_wire()
             response = self.json(context, request, 200, body, **headers)
         response.delete_cookie(".cratis-identity", path="/")
         return response

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ACTION_ATTRIBUTE",
     "AUDIT_LOGGER",
+    "REFUSAL_ATTRIBUTE",
     "REHEARSAL_ATTRIBUTE",
     "SELECTION_ELEVATED_ATTRIBUTE",
     "SPAN_EVENT",
@@ -43,8 +44,9 @@ TENANT_ATTRIBUTE = "cratis.tenant"
 REHEARSAL_ATTRIBUTE = "cratis.rehearsal"
 SELECTION_ELEVATED_ATTRIBUTE = "cratis.selection.elevated"
 ACTION_ATTRIBUTE = "cratis.audit.action"
+REFUSAL_ATTRIBUTE = "cratis.audit.refusal"
 
-MESSAGE = "Audit %s: subject '%s', tenant '%s', rehearsal '%s', %s"
+MESSAGE = "Audit %s: subject '%s', tenant '%s', rehearsal '%s', refusal '%s', %s"
 
 
 class AuditAction(enum.IntEnum):
@@ -53,7 +55,8 @@ class AuditAction(enum.IntEnum):
     REHEARSAL_SELECTION_CONFIRMED = 9100
     """AuthProxy confirms a selection with ``purpose=select`` and the caller may select the rehearsal."""
     REHEARSAL_SELECTION_REFUSED = 9101
-    """AuthProxy confirms a selection with ``purpose=select`` and the caller may not."""
+    """AuthProxy confirms a selection with ``purpose=select`` and the caller may not, or a request asks for a
+    rehearsal its caller may not select."""
     REHEARSAL_REVALIDATION_REFUSED = 9102
     """AuthProxy revalidates an earlier selection with ``purpose=revalidate`` and it no longer holds."""
     TENANT_SELECTION_CONFIRMED = 9103
@@ -80,6 +83,8 @@ class AuditRecord:
         tenant: The tenant of the request, when known.
         rehearsal: The rehearsal it concerns, or ``None`` for production.
         detail: What else the action says: the trust that accepted a rehearsal, or the override permission.
+        refusal: Why a selection was refused (``not-available``, ``forbidden``, ``switching-not-allowed``,
+            ``undeclared``, ``not-proven``), for a refused selection or revalidation.
     """
 
     action: AuditAction
@@ -87,6 +92,7 @@ class AuditRecord:
     tenant: str | None
     rehearsal: str | None
     detail: str | None = None
+    refusal: str | None = None
 
 
 @runtime_checkable
@@ -120,6 +126,7 @@ class LoggingAudit:
             record.subject,
             record.tenant,
             record.rehearsal,
+            record.refusal,
             record.detail,
             extra={
                 "event_id": int(record.action),
@@ -128,6 +135,7 @@ class LoggingAudit:
                 "audit_tenant": record.tenant,
                 "audit_rehearsal": record.rehearsal,
                 "audit_detail": record.detail,
+                "audit_refusal": record.refusal,
             },
         )
         span = current_span()
@@ -137,6 +145,8 @@ class LoggingAudit:
                 attributes[TENANT_ATTRIBUTE] = record.tenant
             if record.rehearsal:
                 attributes[REHEARSAL_ATTRIBUTE] = record.rehearsal
+            if record.refusal:
+                attributes[REFUSAL_ATTRIBUTE] = record.refusal
             span.add_event(SPAN_EVENT, attributes=attributes)
 
 

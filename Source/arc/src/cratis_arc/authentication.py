@@ -48,18 +48,30 @@ ROLE_CLAIM_TYPES = (
 
 @dataclass(frozen=True)
 class AuthenticationRequest:
+    """What a handler reads.
+
+    ``headers`` has lowercase names and one value each; ``raw_headers`` has every header as sent, in order, and
+    ``raw_target`` the path as received, still escaped, for handlers that verify a signature over them.
+    """
+
     headers: Mapping[str, str]
     cookies: Mapping[str, str]
     query: Mapping[str, str]
     path: str
     method: str
+    raw_headers: Sequence[tuple[str, str]] = ()
+    raw_target: str | None = None
 
 
 @dataclass(frozen=True)
 class AuthenticationResult:
+    """What a handler decided. ``rehearsal_proof`` is what a verified forwarded identity proof says about the
+    rehearsal of the request (:class:`~cratis_arc.forwarded_identity.ForwardedRehearsalProof`), if anything."""
+
     outcome: Literal["authenticated", "failed", "anonymous"]
     principal: Principal = ANONYMOUS
     reason: str = ""
+    rehearsal_proof: Any = None
 
     @classmethod
     def authenticated(cls, principal: Principal) -> AuthenticationResult:
@@ -229,4 +241,4 @@ async def _enrich(
     except AuthenticationRefused as refused:
         report(refused.reason or "a claims transformation or roles provider could not complete the principal")
         return AuthenticationResult.failed(refused.reason)
-    return AuthenticationResult.authenticated(principal)
+    return replace(result, principal=principal)

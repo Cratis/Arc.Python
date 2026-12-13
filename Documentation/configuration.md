@@ -35,6 +35,7 @@ arc = Arc(
 | `environment` | From the environment, else `"Production"` | `"Development"` turns on exception detail, anonymous discovery, and rehearsals and availability overrides from headers |
 | `introspection` | `None` | `"anonymous"`, `"authenticated"` or `False`; `None` is anonymous in Development and authenticated elsewhere. See [Introspection](introspection.md) |
 | `trust_forwarded_identity_headers` | `None` | Authenticate from `x-ms-client-principal` headers; `None` trusts them in Development only |
+| `forwarded_identity` | `None` | Verify the identity AuthProxy forwards and signs: `ForwardedIdentityOptions(audience, keys)`. See [Signed forwarded identity](authorization-and-identity.md#signed-forwarded-identity) |
 | `require_authentication_by_default` | `False` | Require an authenticated caller for everything not marked `allow_anonymous` |
 | `correlation_header` | `"X-Correlation-ID"` | The correlation id header |
 | `query_http_method` | `True` | Serve the RFC `QUERY` method beside `GET` on query routes |
@@ -46,7 +47,7 @@ arc = Arc(
 | `event_model` | `None` | Serve the [event model explorer](event-model.md); `None` serves it in Development |
 | `event_model_strict` | `False` | Fail the event model build when the model is incomplete |
 | `metadata_directory` | `None` | Where `cratis-arc build` writes the event model and the availability manifest; `None` is `.cratis` in the first package |
-| `switching` | `SwitchingOptions()` | What callers may switch: rehearsals, tenants and availability overrides. Everything is off. See [Rehearsals](rehearsals.md#switching-settings) |
+| `switching` | `SwitchingOptions()` | What callers may switch: rehearsals and tenants. Everything is off. See [Rehearsals](rehearsals.md#switching-settings) |
 
 ### Environment
 

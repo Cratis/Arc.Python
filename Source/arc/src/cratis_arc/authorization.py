@@ -15,7 +15,7 @@ from .artifacts import AuthorizationOptions
 if TYPE_CHECKING:
     from .context import ArcContext
 
-__all__ = ["AuthorizationDecision", "NamespaceAuthorization", "authorize_operation"]
+__all__ = ["AuthorizationDecision", "NamespaceAuthorization", "authorize_operation", "evaluate_policy"]
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,13 @@ class NamespaceAuthorization:
 class AuthorizationSettings:
     require_authentication_by_default: bool = False
     namespaces: list[NamespaceAuthorization] = field(default_factory=list)
+    policies: dict[str, Callable[..., Any]] = field(default_factory=dict)
+    """Policies by name, for what refers to a policy by name, such as a rehearsal's ``authorize``."""
+
+
+async def evaluate_policy(policy: Callable[..., Any], context: ArcContext, target: Any) -> AuthorizationDecision:
+    """Evaluate one policy for ``context``; ``target`` is offered to a parameter annotated with its type."""
+    return await _evaluate_policy(policy, context, target)
 
 
 async def _evaluate_policy(policy: Callable[..., Any], context: ArcContext, target: Any) -> AuthorizationDecision:

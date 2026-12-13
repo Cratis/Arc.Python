@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from cratis_arc import Result, ValidationResult, command, concept, query, read_model
+from cratis_arc.rehearsals import current_rehearsal
 from cratis_arc_chronicle import ForEventSource
 from cratis_chronicle import (
     ConcurrencyScope,
     ConstraintBuilder,
+    EventContext,
     EventSequence,
     ProjectionBuilder,
     constraint,
@@ -86,6 +88,26 @@ class ShelfProjection:
 class LoanNotifications:
     def borrowed(self, event: BookBorrowed) -> None:
         return None
+
+
+@dataclass
+class CatalogOptions:
+    source: str = "production"
+
+
+HANDLED: list[tuple[str, str | None, str | None, str]] = []
+"""What :class:`AddedBooks` handled: the catalog source, the rehearsal it ran in, the event's rehearsal and isbn."""
+
+
+@reactor
+class AddedBooks:
+    """Created in the rehearsal of its event store, with that rehearsal's options."""
+
+    def __init__(self, options: CatalogOptions = CatalogOptions()) -> None:  # noqa: B008
+        self.options = options
+
+    def added(self, event: BookAdded, context: EventContext) -> None:
+        HANDLED.append((self.options.source, current_rehearsal().name, context.rehearsal, event.isbn))
 
 
 @constraint

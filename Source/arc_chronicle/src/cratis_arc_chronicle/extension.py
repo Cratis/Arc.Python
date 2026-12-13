@@ -9,10 +9,16 @@
 On startup the client connects and the event store of the default namespace is created, with the event types,
 reactors, reducers, projections and constraints of the application's packages registered (reactors and reducers start
 observing). Each tenant's namespace is created, and registered the same way, the first time the tenant uses it.
+
+Work in a rehearsal uses the rehearsal's event store, ``{namespace}~{rehearsal}``: what a command appends lands there,
+never in production's. Every declared rehearsal is registered with Chronicle, with its merge setting, in the default
+namespace on startup and in any other the first time work runs in it. The reactors of a rehearsal's event store run
+in the rehearsal, so they resolve its configuration and services.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
@@ -20,9 +26,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 from cratis_arc import ArcContext, CommandResult, Services
 from cratis_arc.context import is_default_tenant
 from cratis_arc.event_model.contributions import add_contributor
+from cratis_arc.rehearsals import PRODUCTION, Rehearsal, RehearsalContext, RehearsalTrust
+from cratis_arc.rehearsals.resolution import detached_context, rehearsal_of
 from cratis_arc.responses import CommandContext
 from cratis_arc.services import UnresolvedDependencyError
 from cratis_chronicle import DEFAULT_NAMESPACE, Artifacts, ChronicleClient, ChronicleConnectionOptions, ChronicleError
+from cratis_chronicle.branches import rehearsal_namespace
 
 from .appending import EventsResponseHandler
 from .auditing import AUDIT_EVENT_TYPES, ChronicleAudit
@@ -42,7 +51,8 @@ COMMAND_CONTEXT_ITEM = "cratis_arc_chronicle.command"
 
 
 class EventStoreProvider(Protocol):
-    """Gives the event store of a namespace. :class:`ClientEventStores` over a client, or a fake in tests."""
+    """Gives the event store of a namespace, a rehearsal's (``{namespace}~{rehearsal}``) included.
+    :class:`ClientEventStores` over a client, or a fake in tests."""
 
     async def get(self, namespace: str) -> EventStore: ...
 
@@ -135,6 +145,7 @@ class Chronicle:
         self.connect_timeout = connect_timeout
         self.audit = audit
         self.arc: Arc | None = None
+        self._registrations: dict[tuple[str, str], asyncio.Future[None]] = {}
 
     def configure(self, arc: Arc) -> None:
         self.arc = arc
@@ -169,29 +180,106 @@ class Chronicle:
             )
             await client.connect()
             self.event_stores = ClientEventStores(client, self.event_store)
-        await self.event_stores.get(DEFAULT_NAMESPACE)
+        await self._open(DEFAULT_NAMESPACE, PRODUCTION)
+        await self._start_rehearsals(DEFAULT_NAMESPACE)
 
     async def stop(self) -> None:
         """Stop the reactors and reducers and close the connection. Called on application shutdown."""
+        self._registrations.clear()
         if self.event_stores is not None:
             await self.event_stores.close()
             if isinstance(self.event_stores, ClientEventStores):
                 self.event_stores = None
 
+    async def _start_rehearsals(self, namespace: str) -> None:
+        """Register every declared rehearsal in ``namespace`` and open its event store, so its reactors and
+        projections pick up where they left off without waiting for a request. A failure is logged."""
+        assert self.arc is not None
+        for rehearsal in self.arc.rehearsals:
+            await self.ensure_registered(namespace, rehearsal)
+            try:
+                await self._open(rehearsal_namespace(namespace, rehearsal.name), self._scope(rehearsal))
+            except Exception as error:  # noqa: BLE001 - the rehearsal is opened again on its first use
+                logger.warning(
+                    "The event store of the rehearsal '%s' in '%s' could not be opened: %s",
+                    rehearsal.name,
+                    namespace,
+                    error,
+                )
+
+    async def ensure_registered(self, namespace: str, rehearsal: Rehearsal) -> None:
+        """Register ``rehearsal`` with Chronicle in the production ``namespace``, with its merge setting, once.
+
+        A failure is logged and never raised: the next use tries again, and Chronicle registers a rehearsal it does
+        not know, with merging off, on its first append.
+        """
+        key = (namespace, rehearsal.physical_name)
+        registration = self._registrations.get(key)
+        if registration is None:
+            registration = asyncio.ensure_future(self._register(namespace, rehearsal))
+            self._registrations[key] = registration
+        try:
+            await asyncio.shield(registration)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            if self._registrations.get(key) is registration:
+                del self._registrations[key]
+            logger.warning(
+                "The rehearsal '%s' could not be registered with Chronicle in '%s': %s",
+                rehearsal.name,
+                namespace,
+                error,
+            )
+
+    async def _register(self, namespace: str, rehearsal: Rehearsal) -> None:
+        store = await self._open(namespace, PRODUCTION)
+        await store.branches.register_rehearsal(rehearsal.name, allow_merge=rehearsal.allow_merge)
+        logger.info(
+            "Registered the rehearsal '%s' with Chronicle in '%s' (merge %s)",
+            rehearsal.name,
+            namespace,
+            "allowed" if rehearsal.allow_merge else "off",
+        )
+
+    def _scope(self, rehearsal: Rehearsal) -> RehearsalContext:
+        return RehearsalContext(rehearsal, trust=RehearsalTrust.SCOPE)
+
+    async def _open(self, namespace: str, scope: RehearsalContext) -> EventStore:
+        """Open the event store of ``namespace`` detached from the current operation, in ``scope``.
+
+        Opening an event store the first time starts its reactors and reducers. They run in the context they are
+        started in, so it is the rehearsal the event store belongs to, never the request that happened to open it.
+        """
+        assert self.event_stores is not None
+        return await asyncio.create_task(self.event_stores.get(namespace), context=detached_context(scope))
+
     def namespace_of(self, context: ArcContext) -> str:
         """The namespace of the tenant ``context`` runs for."""
         return self.namespace_for_tenant(context.tenant_id)
 
+    def event_store_namespace_of(self, context: ArcContext) -> str:
+        """The namespace of the event store ``context`` works with: the tenant's, or in a rehearsal the rehearsal's,
+        ``{namespace}~{rehearsal}``."""
+        namespace = self.namespace_of(context)
+        rehearsal = rehearsal_of(context).rehearsal
+        return namespace if rehearsal is None else rehearsal_namespace(namespace, rehearsal.name)
+
     async def event_store_for(self, context: ArcContext) -> EventStore:
-        """The event store of the tenant's namespace.
+        """The event store of the tenant's namespace, or in a rehearsal the rehearsal's event store.
 
         Raises:
             UnresolvedDependencyError: Chronicle is not started, or the kernel cannot be reached.
         """
         if self.event_stores is None:
             raise UnresolvedDependencyError(ChronicleClient, "Chronicle is not started")
+        namespace = self.namespace_of(context)
+        rehearsal = rehearsal_of(context).rehearsal
         try:
-            return await self.event_stores.get(self.namespace_of(context))
+            if rehearsal is None:
+                return await self._open(namespace, PRODUCTION)
+            await self.ensure_registered(namespace, rehearsal)
+            return await self._open(rehearsal_namespace(namespace, rehearsal.name), self._scope(rehearsal))
         except ChronicleError as error:
             logger.warning("Chronicle is unavailable: %s", error)
             raise UnresolvedDependencyError(ChronicleClient) from error

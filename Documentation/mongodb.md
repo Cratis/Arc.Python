@@ -154,6 +154,10 @@ MongoDB(url=url, database="library", database_resolver=lambda tenant, m: f"{tena
 Naming a database is not authorizing the caller to use it: resolve the tenant safely and check membership in a
 policy. Changing the naming of a database in use is a data migration.
 
+## Rehearsals
+
+In a [rehearsal](rehearsals.md#read-models-in-a-rehearsal), a `Collection[T]` reads the rehearsal's read models, `{collection}~{rehearsal}`, on top of production's, less what the rehearsal removed. Writes go to production's collection. Outside a request, `mongodb.collection(Author, rehearsal="Staging")` reads through a rehearsal.
+
 ## Place tenants on their own servers
 
 `connection_resolution` tells Arc where to connect and as whom, per tenant, with the

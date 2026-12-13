@@ -9,6 +9,9 @@ picks the database::
     @query
     async def all_authors(authors: Collection[Author]) -> list[Author]:
         return await authors.find(sort="name")
+
+In a rehearsal, every read sees the rehearsal's read models on top of production's (:mod:`.overlay`); writes go to
+production's collection.
 """
 
 from __future__ import annotations
@@ -31,8 +34,9 @@ from .codec import (
     translate_sort,
     translate_update,
 )
-from .connections import Purpose
+from .connections import Connection, Purpose
 from .observation import ChangeStreamObservable, DatabaseWatcher
+from .overlay import ReadModelOverlay, overlay_ids, overlay_stages
 
 if TYPE_CHECKING:
     from pymongo.asynchronous.collection import AsyncCollection
@@ -48,12 +52,18 @@ _AUTHENTICATION_FAILED = 18
 
 
 class Database:
-    """The database of a tenant. Resolve it by declaring a parameter annotated ``Database``."""
+    """The database of a tenant. Resolve it by declaring a parameter annotated ``Database``.
 
-    def __init__(self, mongodb: MongoDB, tenant: str | None, purpose: Purpose = "runtime") -> None:
+    ``rehearsal`` is the lowercased name of the rehearsal its collections read through, ``None`` for production.
+    """
+
+    def __init__(
+        self, mongodb: MongoDB, tenant: str | None, purpose: Purpose = "runtime", *, rehearsal: str | None = None
+    ) -> None:
         self.mongodb = mongodb
         self.tenant = tenant
         self.purpose = purpose
+        self.rehearsal = rehearsal
 
     async def get(self) -> AsyncDatabase[Any]:
         """The driver's database, for what the typed collections do not cover."""
@@ -66,7 +76,9 @@ class Database:
 
     def collection(self, document_type: type[T], name: str | None = None) -> Collection[T]:
         """The typed collection of ``document_type`` in this database."""
-        return Collection(self.mongodb, document_type, self.tenant, name=name, purpose=self.purpose)
+        return Collection(
+            self.mongodb, document_type, self.tenant, name=name, purpose=self.purpose, rehearsal=self.rehearsal
+        )
 
 
 class Collection(Generic[T]):
@@ -75,6 +87,9 @@ class Collection(Generic[T]):
     Documents are Pydantic models or dataclasses; they are stored with the naming policy (``camelCase`` by default)
     and the id field as ``_id``. Filters and sorts are written with Python (or wire) field names and Python values:
     ``await authors.find({"born": {"$gt": date(1900, 1, 1)}}, sort="-born")``.
+
+    With a ``rehearsal`` (its lowercased name), every read sees the rehearsal's read models on top of production's;
+    writes go to production's collection.
     """
 
     def __init__(
@@ -85,12 +100,14 @@ class Collection(Generic[T]):
         *,
         name: str | None = None,
         purpose: Purpose = "runtime",
+        rehearsal: str | None = None,
     ) -> None:
         self.mongodb = mongodb
         self.document_type = document_type
         self.tenant = tenant
         self.purpose = purpose
         self.name = name or collection_name(document_type, mongodb.policy)
+        self.overlay = ReadModelOverlay(rehearsal) if rehearsal else None
 
     # -- the driver --------------------------------------------------------------------------------------------
 
@@ -136,6 +153,51 @@ class Collection(Generic[T]):
             raise ValueError(f"A '{self.document_type.__name__}' needs a value in its id field to be replaced")
         return stored
 
+    # -- the overlay -------------------------------------------------------------------------------------------
+
+    async def _removed(self, connection: Connection) -> list[Any]:
+        """The ``_id`` values the rehearsal removed, read from Chronicle's tombstones."""
+        assert self.overlay is not None
+        location = self.mongodb.tombstones(self.tenant, self.overlay.rehearsal, self.mongodb)
+        if location is None:
+            return []
+        tombstones = connection.client[location.database][location.collection]
+        query = {"suffix": self.overlay.rehearsal, "container": self.name}
+        keys = [
+            stored["key"]
+            async for stored in tombstones.find(query, {"key": 1, "_id": 0})
+            if isinstance(stored.get("key"), str)
+        ]
+        return overlay_ids(self.document_type, keys, self.mongodb.policy)
+
+    async def _aggregate(self, stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Run ``stages`` on the collection as the rehearsal sees it."""
+        assert self.overlay is not None
+        connection = await self.mongodb.connections.connect(self.tenant, self.purpose)
+        removed = await self._removed(connection)
+        pipeline = [*overlay_stages(self.name, self.overlay, removed), *stages]
+
+        async def run(collection: AsyncCollection[Any]) -> list[dict[str, Any]]:
+            cursor = await collection.aggregate(pipeline)
+            return [stored async for stored in cursor]
+
+        return await self._run(run)  # type: ignore[no-any-return]
+
+    @staticmethod
+    def _window(
+        stored_filter: dict[str, Any], sort: list[tuple[str, int]], skip: int = 0, limit: int = 0
+    ) -> list[dict[str, Any]]:
+        stages: list[dict[str, Any]] = []
+        if stored_filter:
+            stages.append({"$match": stored_filter})
+        if sort:
+            stages.append({"$sort": dict(sort)})
+        if skip:
+            stages.append({"$skip": skip})
+        if limit:
+            stages.append({"$limit": limit})
+        return stages
+
     # -- reading -----------------------------------------------------------------------------------------------
 
     async def find(
@@ -147,6 +209,9 @@ class Collection(Generic[T]):
         limit: int = 0,
     ) -> list[T]:
         """The documents matching ``query``."""
+        if self.overlay is not None:
+            stages = self._window(self.filter(query), self.sort(sort), skip, limit)
+            return [self._read(stored) for stored in await self._aggregate(stages)]
 
         async def run(collection: AsyncCollection[Any]) -> list[T]:
             cursor = collection.find(self.filter(query), sort=self.sort(sort) or None, skip=skip, limit=limit)
@@ -156,6 +221,9 @@ class Collection(Generic[T]):
 
     async def find_one(self, query: Mapping[str, Any] | None = None, *, sort: SortSpec | None = None) -> T | None:
         """The first document matching ``query``, or ``None``."""
+        if self.overlay is not None:
+            found = await self._aggregate(self._window(self.filter(query), self.sort(sort), 0, 1))
+            return self._read(found[0]) if found else None
 
         async def run(collection: AsyncCollection[Any]) -> T | None:
             stored = await collection.find_one(self.filter(query), sort=self.sort(sort) or None)
@@ -165,6 +233,9 @@ class Collection(Generic[T]):
 
     async def find_by_id(self, id: Any) -> T | None:  # noqa: A002
         """The document with ``id``, or ``None``."""
+        if self.overlay is not None:
+            found = await self._aggregate([{"$match": self._id_filter(id)}])
+            return self._read(found[0]) if found else None
 
         async def run(collection: AsyncCollection[Any]) -> T | None:
             stored = await collection.find_one(self._id_filter(id))
@@ -174,6 +245,9 @@ class Collection(Generic[T]):
 
     async def count(self, query: Mapping[str, Any] | None = None) -> int:
         """The number of documents matching ``query``."""
+        if self.overlay is not None:
+            counted = await self._aggregate([*self._window(self.filter(query), []), {"$count": "count"}])
+            return int(counted[0]["count"]) if counted else 0
         return await self._run(lambda c: c.count_documents(self.filter(query)))  # type: ignore[no-any-return]
 
     def query(self, query: Mapping[str, Any] | None = None, *, sort: SortSpec | None = None) -> MongoQuery[T]:
@@ -259,9 +333,18 @@ class Collection(Generic[T]):
         """The document with ``id`` (or ``None``), again each time the collection changes."""
         return ChangeStreamObservable(lambda: self.find_by_id(id), self._watcher)
 
-    async def _watcher(self) -> tuple[DatabaseWatcher, str]:
+    async def _watcher(self) -> list[tuple[DatabaseWatcher, str]]:
+        """What to watch: the collection; in a rehearsal also the rehearsal's collection and its tombstones."""
         connection = await self.mongodb.connections.connect(self.tenant, self.purpose)
-        return self.mongodb.watcher(connection), self.name
+        watcher = self.mongodb.watcher(connection)
+        if self.overlay is None:
+            return [(watcher, self.name)]
+        watched = [(watcher, self.name), (watcher, self.overlay.collection(self.name))]
+        location = self.mongodb.tombstones(self.tenant, self.overlay.rehearsal, self.mongodb)
+        if location is not None:
+            tombstones = Connection(client=connection.client, database=location.database, key=connection.key)
+            watched.append((self.mongodb.watcher(tombstones), location.collection))
+        return watched
 
 
 class MongoQuery(Generic[T]):
@@ -290,6 +373,10 @@ class MongoQuery(Generic[T]):
         skip = context.paging.skip if paged else 0
         limit = context.paging.page_size if paged else 0
         stored_filter = collection.filter(self.query)
+        if collection.overlay is not None:
+            counted = await collection._aggregate([*collection._window(stored_filter, []), {"$count": "count"}])
+            found = await collection._aggregate(collection._window(stored_filter, sort, skip, limit))
+            return [collection._read(stored) for stored in found], int(counted[0]["count"]) if counted else 0
 
         async def run(raw: AsyncCollection[Any]) -> tuple[list[T], int]:
             total = await raw.count_documents(stored_filter)

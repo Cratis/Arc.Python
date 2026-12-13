@@ -21,8 +21,8 @@ Arc for Python implements the language-neutral [Arc HTTP contract](/arc/http-con
 | Command operations | No counterpart of the `ICommandOperation` contract of Arc on .NET |
 | Analyzers | No compile-time diagnostics. Duplicate routes and invalid declarations raise when the application is built, at startup |
 | Telemetry | No metrics or traces of its own. Arc logs through the standard `logging` module, under the `cratis_arc` loggers. With OpenTelemetry installed, request spans carry the rehearsal attributes and audit events of [rehearsals](rehearsals.md#auditing) |
-| Rehearsal data | A rehearsal has no event store or read models of its own: Chronicle and MongoDB always use production's. Configuration, availability and auditing work per rehearsal |
-| Signed forwarded identity | Arc for Python does not verify AuthProxy's signed forwarded identity proof. Behind AuthProxy, the [switching policy](rehearsals.md#switching-settings) decides a rehearsal on every request |
+| Rehearsal data | The read model overlay covers MongoDB through `Collection[T]`; a raw driver collection reads production. Branch overlays (reading a branch's read models) are not available |
+| On-behalf forwarding | The [signed forwarded identity](authorization-and-identity.md#signed-forwarded-identity) verifier rejects a forward that carries `x-cratis-on-behalf-*` headers; Arc on .NET verifies them |
 | Tenant selection confirmation | No endpoint for AuthProxy to confirm tenant selections, so the tenant selection audit actions are never recorded |
 
 ## Hosting
