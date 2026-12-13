@@ -14,7 +14,8 @@ whatever the test gives. :class:`CommandScenario` runs commands through the real
     scenario.should_have_appended(BookBorrowed(borrower="ada"), event_source_id=book_id)
 
 Reactors, reducers and projections do not run; give the read models a command reads with
-:meth:`CommandScenario.given_read_model`.
+:meth:`CommandScenario.given_read_model`. A rehearsal's event store is the fake store of its namespace,
+``{namespace}~{rehearsal}``, and its events carry the rehearsal in their context.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from cratis_chronicle import (
     EventContext,
     EventSequenceNumber,
 )
+from cratis_chronicle.branches import NAMESPACE_SEPARATOR
 from cratis_chronicle.correlation import current_causation, current_correlation_id, current_identity
 from cratis_chronicle.events import event_type_of, is_event_type
 from cratis_chronicle.read_models import read_model_descriptor_of
@@ -46,6 +48,7 @@ from .extension import Chronicle
 
 __all__ = [
     "CommandScenario",
+    "FakeBranches",
     "FakeEventLog",
     "FakeEventStore",
     "FakeEventStores",
@@ -136,6 +139,7 @@ class FakeEventLog:
                 causation=current_causation(),
                 caused_by=current_identity(),
                 subject=source,
+                rehearsal=self._store.rehearsal,
             )
             self.events.append(AppendedEvent(context, event))
             self._store.stores.appended.append(self.events[-1])
@@ -193,8 +197,22 @@ class FakeReadModels:
         return self.instances.get((read_model_descriptor_of(read_model).id, str(key)))
 
 
+class FakeBranches:
+    """Records the rehearsals registered in a namespace, like :class:`cratis_chronicle.branches.Branches` does with
+    the kernel."""
+
+    def __init__(self, store: FakeEventStore) -> None:
+        self._store = store
+
+    async def register_rehearsal(self, rehearsal: str, *, allow_merge: bool = False) -> None:
+        self._store.stores.registered_rehearsals.append((self._store.namespace, rehearsal, allow_merge))
+
+    async def for_rehearsal(self, rehearsal: str) -> FakeEventStore:
+        return self._store.stores.store(f"{self._store.namespace}{NAMESPACE_SEPARATOR}{rehearsal.lower()}")
+
+
 class FakeEventStore:
-    """One namespace of :class:`FakeEventStores`."""
+    """One namespace of :class:`FakeEventStores`; a rehearsal's is ``{namespace}~{rehearsal}``."""
 
     def __init__(self, stores: FakeEventStores, name: str, namespace: str) -> None:
         self.stores = stores
@@ -202,6 +220,17 @@ class FakeEventStore:
         self.namespace = namespace
         self.event_log = FakeEventLog(self)
         self.read_models = FakeReadModels()
+        self.branches = FakeBranches(self)
+
+    @property
+    def rehearsal(self) -> str | None:
+        """The rehearsal of the namespace, by the name it was registered with, or ``None`` for production."""
+        parts = self.namespace.split(NAMESPACE_SEPARATOR)
+        if len(parts) < 2:
+            return None
+        production, physical = parts[0], parts[1]
+        registered = (r for n, r, _ in self.stores.registered_rehearsals if n == production and r.lower() == physical)
+        return next(registered, physical)
 
     @property
     def constraints(self) -> list[UniqueConstraint]:
@@ -224,6 +253,8 @@ class FakeEventStores:
     """Every event appended, in every namespace, in order."""
     calls: list[tuple[str, list[object]]] = field(default_factory=list)
     """Every append call: the event source id and the events, accepted or not."""
+    registered_rehearsals: list[tuple[str, str, bool]] = field(default_factory=list)
+    """Every rehearsal registered: the production namespace, the rehearsal and whether merging is allowed."""
     _errors: list[str] = field(default_factory=list, init=False, repr=False)
 
     def store(self, namespace: str = DEFAULT_NAMESPACE) -> FakeEventStore:

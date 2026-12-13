@@ -35,8 +35,8 @@ async def test_reloads_on_change_emits_only_differences_and_stops_with_the_last_
     async def load() -> list[int]:
         return values.pop(0)
 
-    async def factory() -> tuple[Any, str]:
-        return watcher, "author"
+    async def factory() -> list[tuple[Any, str]]:
+        return [(watcher, "author")]
 
     observable: ChangeStreamObservable[list[int]] = ChangeStreamObservable(load, factory)
     assert not observable.started

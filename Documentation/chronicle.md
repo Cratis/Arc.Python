@@ -100,6 +100,10 @@ async def history_of(book_id: str, event_log: EventSequence) -> list[BookHistory
 Observable queries over Chronicle read models are not available: the Chronicle for Python client has no way to watch
 a read model yet.
 
+## Rehearsals
+
+Work in a [rehearsal](rehearsals.md#data-in-a-rehearsal) appends to the rehearsal's event store, `{namespace}~{rehearsal}`, never to production's. Arc registers the declared rehearsals with Chronicle with their merge setting, and runs the reactors of a rehearsal's event store in the rehearsal, so they resolve its configuration. `FakeEventStores` keeps a rehearsal's events in the store of its namespace and records the registrations in `registered_rehearsals`.
+
 ## Event model
 
 The extension contributes its event types (with their ids), reactors (with the events they handle), and the reducers

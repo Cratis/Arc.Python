@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from cratis_arc import DEFAULT_TENANT
 from cratis_arc.auditing import Audit, AuditAction, AuditRecord
+from cratis_arc.rehearsals import PRODUCTION
 from cratis_chronicle import event_type
 
 if TYPE_CHECKING:
@@ -154,6 +155,6 @@ class ChronicleAudit:
         if self.chronicle.event_stores is None:
             raise RuntimeError("Chronicle is not started; the audited action was not appended")
         namespace = self.chronicle.namespace_for_tenant(record.tenant or DEFAULT_TENANT)
-        store = await self.chronicle.event_stores.get(namespace)
+        store = await self.chronicle._open(namespace, PRODUCTION)
         appended = await store.event_log.append(record.subject or ANONYMOUS_EVENT_SOURCE, to_event(record))
         appended.raise_if_failed()

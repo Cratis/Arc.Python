@@ -256,6 +256,7 @@ class Rehearsal:
             can never be overridden.
         access: Who may select it outside Development. With no gate, nobody may.
         overrides: Who may override availability inside it, and how far.
+        allow_merge: Whether Chronicle may merge the rehearsal into production; off unless opted in.
     """
 
     name: str
@@ -264,6 +265,7 @@ class Rehearsal:
     suspends: tuple[str, ...] = ()
     access: RehearsalGates = field(default_factory=RehearsalGates, compare=False)
     overrides: RehearsalOverrides = field(default=NO_OVERRIDES, compare=False)
+    allow_merge: bool = field(default=False, compare=False)
 
     @classmethod
     def declare(
@@ -277,6 +279,7 @@ class Rehearsal:
         available: Mapping[str, Any] | Sequence[Any] | None = None,
         authorize: str | Policy | None = None,
         overrides: RehearsalOverrides | None = None,
+        allow_merge: bool = False,
     ) -> Rehearsal:
         """A rehearsal with its name checked and its audiences and paths cleaned (blanks and duplicates removed).
 
@@ -294,6 +297,7 @@ class Rehearsal:
             suspends=_cleaned(suspends, strip_slashes=True),
             access=RehearsalGates.of(available_for=available_for, available=available, authorize=authorize),
             overrides=overrides or NO_OVERRIDES,
+            allow_merge=bool(allow_merge),
         )
 
     @property

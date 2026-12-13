@@ -42,6 +42,7 @@ arc.with_rehearsal(
 | `available` | Further [availability gates](availability.md), every one of which must hold, such as `gate_of(not_="Contractors")` |
 | `authorize` | The policy a caller must satisfy to select the rehearsal: the name of a policy added with `arc.add_policy`, or a policy itself |
 | `overrides` | Who may [override availability](#availability-overrides-inside-a-rehearsal) inside the rehearsal, and how far |
+| `allow_merge` | Let Chronicle merge the rehearsal into production. Off unless opted in. See [Data in a rehearsal](#data-in-a-rehearsal) |
 | `grants` | Audiences every caller holds while in the rehearsal, on top of their real grants |
 | `suspends` | Module, feature or slice paths suspended in the rehearsal. A suspension can never be overridden |
 
@@ -259,6 +260,82 @@ arc.add_per_rehearsal(PartnerClient, "PartnerApi", lambda section: PartnerClient
 A handler that asks for `PartnerClient` gets the instance of its rehearsal. One that asks for `PerRehearsal[PartnerClient]` gets them all, through `for_rehearsal(name)` and `current`, which a job that handles work for a rehearsal uses. Instances with `close` or `aclose` are closed on shutdown. Read raw values by asking for `RehearsalConfiguration`, with `get(key, rehearsal)` and `section(key, rehearsal)`.
 
 At startup Arc logs, at information level, each registration that has no section of its own in a rehearsal and uses production's configuration there. It is information only: falling back to production is often what you want.
+
+## Data in a rehearsal
+
+With the [Chronicle integration](chronicle.md), a rehearsal has data of its own. What a request in the rehearsal appends lands in the rehearsal's event store, never in production's. Its reactors run with the rehearsal's configuration, and with [MongoDB](mongodb.md) its read models start from production's.
+
+### Events go to the rehearsal's event store
+
+Chronicle keeps a rehearsal's events in an event store of its own, addressed as a namespace next to the tenant's: the rehearsal `Staging` of the tenant `acme` is `acme~staging`, and of the default tenant `Default~staging`. Arc resolves the event store of the work from its tenant and its rehearsal, so a command needs nothing to run in a rehearsal. Sent with `x-cratis-rehearsal: Staging`, a command appends its events to the event log of `Staging`, and an `EventStore`, `EventSequence` or read model it asks for is the rehearsal's. Chronicle records the rehearsal on the event's context:
+
+```python
+from cratis_chronicle import EventContext, reactor
+
+
+@reactor
+class RegistrationLog:
+    def registered(self, event: PartnerRegistered, context: EventContext) -> None:
+        logger.info("%s registered in %s", event.name, context.rehearsal or "production")
+```
+
+`EventContext.rehearsal` is `None` for production, and `EventContext.branch` names the branch an event belongs to, if any. The [audit trail](#auditing) always stays in the tenant's production namespace.
+
+### Registering the rehearsals with Chronicle
+
+Chronicle keeps a catalog of rehearsals per namespace. Arc registers every declared rehearsal in it, with its `allow_merge` setting:
+
+- When the application starts, in the default namespace. Arc also opens each rehearsal's event store then, so its reactors and projections pick up where they left off without waiting for a request.
+- The first time work runs in a rehearsal of any other tenant.
+
+Merging is off unless the declaration opts in with `allow_merge=True`. Registration never fails the work: when Chronicle cannot be reached, Arc logs a warning and tries again on the next use, and Chronicle registers a rehearsal it does not know yet, with merging off, the first time something is appended to it.
+
+### Reactors run in the rehearsal of their events
+
+Chronicle delivers the events of a rehearsal to the reactors of the rehearsal's event store. Arc starts them in the rehearsal, never in the request that happened to open the event store, so a reactor resolves its dependencies as work in the rehearsal would. Register the reactor as a service so Arc creates it with its dependencies:
+
+```python
+from dataclasses import dataclass
+
+from cratis_chronicle import reactor
+
+
+@dataclass
+class PartnerApiOptions:
+    base_url: str = ""
+
+
+@reactor
+class PartnerNotifier:
+    def __init__(self, partner_api: PartnerApiOptions) -> None:
+        # https://sandbox.partner.com in Staging, https://api.partner.com in production.
+        self.base_url = partner_api.base_url
+
+
+arc.add_rehearsal_options(PartnerApiOptions, "PartnerApi")
+arc.services.add_transient(PartnerNotifier)
+```
+
+A handler that asks for `current_rehearsal()` sees the rehearsal, and a command it runs with `arc.execute` appends to the rehearsal's event store.
+
+### Read models in a rehearsal
+
+Chronicle keeps the read models of a rehearsal next to production's, in the same database, with the rehearsal's lowercased name as a suffix: the `accounts` collection of `Staging` is `accounts~staging`. The rehearsal holds only the instances it has changed, created or removed. With MongoDB, a query in the rehearsal reads the rehearsal's read models on top of production's, without changing the query:
+
+| Instance | What the query sees |
+| --- | --- |
+| Only in production | Production's |
+| Changed in the rehearsal | The rehearsal's, filtered on what the rehearsal has |
+| Created in the rehearsal | The rehearsal's |
+| Removed in the rehearsal | Nothing |
+
+Every `find`, `find_one`, `find_by_id`, `count` and paged query of a `Collection[T]` Arc gives the work runs as one aggregation: production's documents less those the rehearsal removed, unioned with the rehearsal's (`$unionWith`), one document per `_id` with the rehearsal's first (`$group`). The query's filter, sort, skip and limit apply after that, so pages and totals count the read models the rehearsal sees. Writes go to production's collection, and the driver's collection from `get()` is production's.
+
+An observable query in a rehearsal watches production's collection, the rehearsal's and the record of what the rehearsal removed, and reads the overlaid collection again when any of them changes.
+
+Chronicle records what a rehearsal removed in `branch-tombstones` in the rehearsal's own event store database, `{database}+es+{namespace}~{rehearsal}`, where `{database}` is the `database` of the MongoDB integration and `{namespace}` the tenant (`Default` for the default tenant). Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere.
+
+Branches, temporary forks of the event store for simulations, are started through the Chronicle client's `event_store.branches`; Arc does not select them per request and ignores the `x-cratis-branch` header.
 
 ## Auditing
 

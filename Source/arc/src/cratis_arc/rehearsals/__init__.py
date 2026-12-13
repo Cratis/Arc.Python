@@ -38,6 +38,7 @@ from .resolution import (
     RehearsalRefusal,
     RehearsalResolution,
     current_rehearsal,
+    detached_context,
     resolve_rehearsal,
 )
 from .switching import (
@@ -79,6 +80,7 @@ __all__ = [
     "SwitchingStatus",
     "bind_options",
     "current_rehearsal",
+    "detached_context",
     "is_valid_rehearsal_name",
     "physical_name",
     "resolve_rehearsal",

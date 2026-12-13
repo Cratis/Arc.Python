@@ -46,6 +46,7 @@ __all__ = [
     "RehearsalResolution",
     "admit",
     "current_rehearsal",
+    "detached_context",
     "entered_rehearsal",
     "rehearsal_of",
     "resolve_rehearsal",
@@ -268,6 +269,25 @@ def enter(context: RehearsalContext) -> Iterator[RehearsalContext]:
         yield context
     finally:
         _entered.reset(token)
+
+
+def detached_context(rehearsal: RehearsalContext) -> contextvars.Context:
+    """A copy of the current context with no current operation and ``rehearsal`` entered, for work that outlives the
+    operation that starts it, such as the reactors of an event store opened during a request.
+
+    Run a task in it with ``asyncio.create_task(work, context=detached_context(rehearsal))``; the tasks that task
+    starts run in it too.
+    """
+    from ..context import set_current_context
+
+    context = contextvars.copy_context()
+
+    def prepare() -> None:
+        set_current_context(None)
+        _entered.set(rehearsal)
+
+    context.run(prepare)
+    return context
 
 
 def rehearsal_of(context: ArcContext | None) -> RehearsalContext:

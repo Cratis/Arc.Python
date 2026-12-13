@@ -309,6 +309,7 @@ class Arc:
         available: Mapping[str, Any] | Sequence[Any] | None = None,
         authorize: str | Callable[..., Any] | None = None,
         overrides: RehearsalOverrides | None = None,
+        allow_merge: bool = False,
     ) -> Arc:
         """Declare a rehearsal: a stage inside the production deployment a caller may select per request::
 
@@ -339,6 +340,7 @@ class Arc:
                 policy ``(context) -> bool | str | None``.
             overrides: Who may override availability inside the rehearsal and how far:
                 :meth:`RehearsalOverrides.allow`. Without it, nobody may outside Development.
+            allow_merge: Let Chronicle merge the rehearsal into production. Off unless opted in.
 
         Raises:
             InvalidRehearsalName: The name is not valid or is reserved.
@@ -354,6 +356,7 @@ class Arc:
                 available=available,
                 authorize=authorize,
                 overrides=overrides,
+                allow_merge=allow_merge,
             )
         )
         return self
