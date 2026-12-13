@@ -90,8 +90,9 @@ GET, QUERY  /api/authors/listing/all-authors                    Library.Authors.
 - **Multi-tenancy.** The tenant is resolved from a header, query string, claim, subdomain or your own function. It
   selects the Chronicle namespace and the MongoDB database (`library+acme`).
 - **Identity and authorization.** Use `@roles`, `@authorize`, `@allow_anonymous`, namespace-wide authorization,
-  forwarded identity (`x-ms-client-principal`) and AuthProxy's signed forwarded identity, typed identity details at
-  `/.cratis/me`, and development users and tenants for Lens.
+  forwarded identity (`x-ms-client-principal`) and AuthProxy's signed forwarded identity (HMAC `v1`/`v3` and ES256
+  `v2`, with client-certificate admission of the forwarding hop), typed identity details at `/.cratis/me`, and
+  development users and tenants for Lens.
 - **Availability.** Audiences, blocks, scopes, gates and suspension are decided by the same engine as Arc on .NET and
   pass its shared conformance vectors. The result is served live at `/.cratis/availability`.
 - **Event model.** `cratis-arc build` writes `.cratis/event_model` (catalog, board models and Screenplay), and

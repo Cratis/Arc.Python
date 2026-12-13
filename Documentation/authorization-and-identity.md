@@ -86,6 +86,155 @@ AuthProxy sends `x-cratis-forwarded-identity-signature: v1.<keyId>.<timestamp>.<
 
 The published interoperability vectors of Arc on .NET verify. Run the verifier behind an ingress that is the only way in, and keep the keys out of source control.
 
+### Require AuthProxy's client certificate
+
+Arc can also check who opened the connection. With required client-certificate admission, forwarded identity is read only from a connection on which AuthProxy presented its client certificate. This covers unsigned headers, `v1` and `v3` envelopes, and on-behalf sessions. Signed forwarded identity v2 always requires it.
+
+```python
+from cratis_arc.forwarded_identity_hop import ForwardedIdentityClientCertificateOptions
+
+arc = Arc(
+    "Harbor",
+    options=ArcOptions(
+        forwarded_identity=ForwardedIdentityOptions(audience="harbor", keys=keys),
+        forwarded_identity_client_certificate=ForwardedIdentityClientCertificateOptions(
+            required=True,
+            trusted_certificate_authorities_path="/certificates/authproxy-client-ca.pem",
+            allowed_dns_names=["authproxy.internal"],
+        ),
+    ),
+)
+```
+
+| Option | Rule |
+| --- | --- |
+| `required` | Read forwarded identity only from an admitted connection. Off by default |
+| `trusted_certificate_authorities_path` | A PEM bundle of the certificate authorities that issue AuthProxy's client certificate, at most 1 MiB. Every certificate in it must be a certificate authority |
+| `allowed_dns_names` | The DNS names the certificate may carry in its subject alternative names. Matched exactly, without regard to case. A wildcard name is not allowed |
+| `reload_interval` | Seconds between reloads of the bundle; at least 5, default 60 |
+
+A certificate is admitted when all of these hold:
+
+- It chains to a certificate authority in the bundle, and only to those. System roots are never used.
+- It is valid now.
+- It may authenticate clients: it has no extended key usage, or `clientAuth` among them.
+- One of its DNS subject alternative names is allowed. The common name is never used, and a wildcard name never matches.
+
+The chain is validated against the RFC 5280 profile of the [`cryptography`](https://cryptography.io) package. That profile also asks the authority for a key usage and the certificate for an authority key identifier, as certificates issued by cert-manager or another CA tool have.
+
+The checks need the optional `cryptography` dependency: install `cratis-arc[forwarded-identity]`.
+
+Arc reads the certificate the ASGI server reports through the [ASGI TLS extension](https://asgi.readthedocs.io/en/latest/specs/tls.html), `scope["extensions"]["tls"]["client_cert_chain"]`, never a header. A header that forwards a certificate is not proof of the connection.
+
+Serve the application from an ASGI server that terminates TLS itself, requests client certificates, and reports them through that extension. Uvicorn does not report them, so behind Uvicorn every forwarded identity is refused. Do not terminate TLS in front of the application: the terminator would become the peer. Restrict every other way in.
+
+Admission is checked when the application is built:
+
+- A missing path, no allowed names, a wildcard name, a reload interval under 5 seconds, or a bundle that cannot be read raises `InvalidForwardedIdentityClientCertificate`.
+- A warning reminds you that the server must request client certificates.
+
+At run time:
+
+- The bundle is reread on the first check after each interval. Rotate by putting the old and new authorities in one bundle, then deploy the new client certificate, then remove the old authority.
+- A missing, unreadable, empty, malformed or oversized replacement keeps the last good bundle. It logs a warning with the path and the SHA-256 of the replacement, never its contents.
+- A request from a connection that is not admitted is anonymous to the unsigned, `v1` and `v3` handlers.
+- A refused connection is logged as a warning at most once per reason per minute. The warning has the reason, the certificate's SHA-256 fingerprint and subject, and how many warnings were suppressed. It never has a header value.
+
+### Signed forwarded identity v2
+
+AuthProxy can sign what it forwards with ES256 instead: an ECDSA P-256 signature that Arc verifies with a public key, so the application holds no signing secret. Arc for Python verifies the v2 contract exactly as Arc on .NET does. The contract is described in [Signed forwarded identity v2](/arc/backend/csharp/asp-net-core/signed-forwarded-identity-v2/).
+
+```python
+from cratis_arc.forwarded_identity_v2 import (
+    ForwardedIdentityPublicKey,
+    ForwardedIdentityV2Options,
+    ProcessLocalForwardedIdentityNonceStore,
+)
+
+
+class People:
+    async def find(self, issuer: str, subject: str) -> str | None:
+        return await people.person_of(issuer, subject)  # the application's persisted mapping, or None
+
+
+arc = Arc(
+    "Harbor",
+    options=ArcOptions(
+        forwarded_identity_v2=ForwardedIdentityV2Options(
+            resource="https://api.harbor.example.com",
+            audience="harbor-api",
+            realm_issuer="https://identity.example.com",
+            public_keys=[ForwardedIdentityPublicKey("2026-01", os.environ["AUTHPROXY_V2_PUBLIC_KEY_PEM"])],
+            nonce_store=ProcessLocalForwardedIdentityNonceStore(),
+            person_directory=People(),
+        ),
+        forwarded_identity_client_certificate=ForwardedIdentityClientCertificateOptions(
+            required=True,
+            trusted_certificate_authorities_path="/certificates/authproxy-client-ca.pem",
+            allowed_dns_names=["authproxy.internal"],
+        ),
+    ),
+)
+```
+
+| Option | Rule |
+| --- | --- |
+| `resource` | The application's resource indicator |
+| `audience` | The catalog audience AuthProxy signs for: 1 to 64 of `a-z`, `0-9` and single `-` between them, starting with a letter. It is never the resource URL |
+| `realm_issuer` | The trusted realm issuer that people's subjects belong to |
+| `public_keys` | P-256 public keys in `PUBLIC KEY` PEM form, several while keys rotate. Key ids are exact and unique. A private key, another curve or an unreadable key raises `InvalidForwardedIdentityPublicKey` |
+| `nonce_store` | Required. Where nonces are reserved (see below) |
+| `person_directory` | Required. An object with `async find(issuer, subject)` that returns the application's persisted person for the account, or `None`. Never provision people from forwarded headers |
+| `tenant_header` | The tenant header the signature covers besides the standard ones; the host's tenant header by default |
+| `bearer_verifier` | Verifies a bearer AuthProxy forwards with the envelope (see below). Without one, a forwarded bearer is refused |
+
+The options are checked when the application is built. If they cannot verify any request, building raises `InvalidForwardedIdentityV2Configuration`, or `ForwardedIdentityNonceStoreNotConfigured` when no nonce store is chosen. The same happens when `forwarded_identity` is set too, because v2 is v2 only, and when client-certificate admission is not required.
+
+AuthProxy sends `x-cratis-forwarded-identity-signature: v2.<kid>.<ts>.<nonce>.<sig>`. The signature covers:
+
+- the audience, the key id, the timestamp and the nonce;
+- the method and the escaped path;
+- the `v1` headers;
+- the credential headers: `x-cratis-credential-kind`, `-credential-id`, `-issuer`, `-subject`, `-idp`, `-auth-time`, `-acr`, `-amr`, `-act`, `-grant-id`, `-policy-epoch`, `-sender-binding` and `-forwarded-token-sha256`.
+
+Arc checks, in order:
+
+1. The connection is admitted by its client certificate.
+2. There is exactly one `v2` envelope, and it is well formed.
+3. It is fresh: from 30 seconds ahead to 60 seconds old.
+4. Its key id is configured, and its signature verifies. Low-S and high-S signatures are both accepted.
+5. The principal is well formed, and its `userId` is `x-ms-client-principal-id`. For a person, that is also `x-cratis-subject`, a lowercase UUID v4.
+6. The credential headers follow the contract. For example, a person needs the realm issuer, `idp`, `auth_time` and `acr`, a service caller has none of them, and an actor needs a grant.
+7. A forwarded bearer matches its signed hash.
+8. The nonce is reserved.
+
+What a verified request becomes:
+
+- **A direct browser session** (`browser-session`, without an actor or a grant) becomes the person the person directory returns. That person is the principal's `id`, `name` and `sub` claim. The principal also gets the signed tenant (`cratis:tenant`), the credential kind and id, and one `scope` claim per token scope. It has no roles: add them with a roles provider or a claims transformation, as for any caller. `verified_caller_of(principal)` returns every verified fact, such as the account, the assurance, the policy epoch and the sender binding.
+- **A forwarded bearer** (`Authorization: Bearer …` with `x-cratis-forwarded-token-sha256`) goes to exactly one verifier. A token that starts with `<key>_pat_` goes to the personal access token verifier, and only under the `pat` credential kind. Every other token goes to the OAuth verifier. The caller is the principal that verifier returns, and only when its account is the signed issuer and subject.
+- **Every other kind** is refused, as on .NET: a `pat` without a bearer, an OAuth grant without a bearer, an on-behalf session, a machine principal and a workload.
+
+Some requests are refused even though they verify:
+
+- the signed tenant headers disagree or one is empty;
+- the token scopes are malformed;
+- the account has no persisted person.
+
+Every refusal is the same `401`. The fixed reason, such as `signature`, `replay` or `hop`, is logged at debug level only. A request that carries forwarded identity is authenticated by a v2 envelope or refused. That includes unsigned headers, `v1` and `v3` envelopes. There is no fallback. A request without forwarded identity is left to your other handlers.
+
+The nonce store reserves `(audience, kid, nonce)` atomically through `ts + 60`. It answers `"reserved"`, `"replayed"` or `"unavailable"`; any other answer, or an error, refuses the request.
+
+`ProcessLocalForwardedIdentityNonceStore` protects one process only. Use it in development and samples. With several replicas, implement `ForwardedIdentityNonceStore` (`async reserve(audience, key_id, nonce, timestamp, now)`) over a store that every replica shares and that survives restarts. With MongoDB, insert one document into a collection with a unique index on the three values and a TTL index on its expiry. A full or unreachable store must answer `"unavailable"`, never evict a live reservation, and never fall back to a local store.
+
+A bearer verifier is an object with `async verify(kind, authorization)`:
+
+- `kind` is `"pat"` or `"oauth"`, and `authorization` is the exact header value. Never log it.
+- It returns `ForwardedBearerVerification(kind, issuer, subject, principal)`, or `None` to refuse.
+
+A v2 envelope does not cover `x-cratis-rehearsal` or the availability override headers. A v2 request therefore runs in a rehearsal only when the [switching policy](rehearsals.md#switching-settings) allows it for the verified caller, as on a host reached directly, and Arc on .NET does the same. `ForwardedIdentityV2Headers.includes(name, tenant_header)` tells whether a header belongs to v2, for endpoints that must refuse forwarded identity.
+
+Arc for Python passes every case, accepted and refused, of the [published v2 vectors](https://github.com/Cratis/Arc/blob/main/Documentation/backend/csharp/asp-net-core/forwarded-identity-v2/forwarded-identity-v2-vectors.json) of Arc on .NET. It rebuilds the signed bytes of every accepted case byte for byte.
+
 ### Acting on behalf of a user
 
 AuthProxy can start a session in which a support person or an agent acts on behalf of a user. Arc authorizes such a request as the represented user and keeps who acted: the represented user's roles authorize the request, the actor's never do. AuthProxy forwards the represented user in the usual `x-ms-client-principal` headers plus two of its own:
@@ -127,7 +276,7 @@ Arc verifies the assertion exactly as Arc on .NET does. It accepts a forward onl
 7. The tenant header, when the request has one, is the assertion's `tenant`; `htm`, when present, is the method; `htu`, when present, is an absolute path equal to the path the application received, compared percent-decoded except that `%2F` stays encoded.
 8. `jti` is present and was not accepted before in this process within the assertion's lifetime.
 
-Behind the signed forwarded identity verifier, the envelope must cover both headers too. With `trust_forwarded_identity_headers`, the unsigned headers handler applies the same checks. The first rejected forward in a process is logged as a warning, later ones at debug level.
+Behind the signed forwarded identity verifier, the envelope must cover both headers too. With `trust_forwarded_identity_headers`, the unsigned headers handler applies the same checks. With [client-certificate admission](#require-authproxys-client-certificate) required, a forward is read only from AuthProxy's own connection; from any other connection the request is anonymous. The first rejected forward in a process is logged as a warning, later ones at debug level. Signed forwarded identity v2 refuses on-behalf sessions, as Arc on .NET does.
 
 The actor is `principal.actor`, a `Principal` with its id, name, roles and identity provider; `principal.is_acted_on_behalf_of` tells whether there is one:
 

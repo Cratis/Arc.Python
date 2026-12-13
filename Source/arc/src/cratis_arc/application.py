@@ -30,6 +30,12 @@ from .descriptors import (
     describe_read_model,
 )
 from .forwarded_identity import ForwardedIdentityOptions, SignedForwardedIdentityHandler
+from .forwarded_identity_hop import ForwardedIdentityClientCertificateOptions, validate_client_certificate_options
+from .forwarded_identity_v2 import (
+    ForwardedIdentityV2Options,
+    InvalidForwardedIdentityV2Configuration,
+    SignedForwardedIdentityV2Handler,
+)
 from .identity import (
     DevelopmentHeader,
     DevelopmentTenant,
@@ -88,6 +94,12 @@ class ArcOptions:
             Only behind ingress that strips them from clients. ``None`` trusts them in Development only.
         forwarded_identity: Verify the identity AuthProxy forwards and signs (:class:`ForwardedIdentityOptions`).
             Behind AuthProxy a request runs in a rehearsal only under its ``v3`` proof.
+        forwarded_identity_v2: Verify AuthProxy's ES256 signed forwarded identity v2 instead
+            (:class:`~cratis_arc.forwarded_identity_v2.ForwardedIdentityV2Options`); v2 only, so not together with
+            ``forwarded_identity``. It requires ``forwarded_identity_client_certificate``.
+        forwarded_identity_client_certificate: Read forwarded identity only from a connection whose immediate peer
+            presents AuthProxy's client certificate
+            (:class:`~cratis_arc.forwarded_identity_hop.ForwardedIdentityClientCertificateOptions`).
         on_behalf_of: Verify the on-behalf sessions AuthProxy forwards for a support person or an agent
             (:class:`~cratis_arc.on_behalf.OnBehalfOfOptions`). Without it, a request carrying
             ``x-cratis-on-behalf-*`` headers fails authentication.
@@ -110,6 +122,8 @@ class ArcOptions:
     introspection: Literal["anonymous", "authenticated", False] | None = None
     trust_forwarded_identity_headers: bool | None = None
     forwarded_identity: ForwardedIdentityOptions | None = None
+    forwarded_identity_v2: ForwardedIdentityV2Options | None = None
+    forwarded_identity_client_certificate: ForwardedIdentityClientCertificateOptions | None = None
     on_behalf_of: OnBehalfOfOptions | None = None
     correlation_header: str = "X-Correlation-ID"
     query_http_method: bool = True
@@ -521,17 +535,54 @@ class Arc:
             problem = OnBehalfOfSigningKeys.of(on_behalf_of).problem
             if problem is not None:
                 logger.error("On-behalf forwarding is misconfigured and refuses every forward: %s", problem)
+        client_certificate = self.options.forwarded_identity_client_certificate
+        validate_client_certificate_options(client_certificate)
+        if client_certificate is not None and client_certificate.required:
+            logger.warning(
+                "Forwarded identity requires a transport client certificate. Serve the application from an ASGI server "
+                "that requests client certificates and reports them through the ASGI TLS extension. Without a trusted "
+                "transport certificate, forwarded identity is refused."
+            )
+        forwarded_v2 = self.options.forwarded_identity_v2
+        if forwarded_v2 is not None:
+            if forwarded is not None:
+                raise InvalidForwardedIdentityV2Configuration(
+                    "it is v2 only and refuses v1 and v3 envelopes: remove forwarded_identity"
+                )
+            if client_certificate is None or not client_certificate.required:
+                raise InvalidForwardedIdentityV2Configuration(
+                    "it requires the forwarding hop's client certificate: set forwarded_identity_client_certificate "
+                    "with required=True"
+                )
+            if not any(isinstance(h, SignedForwardedIdentityV2Handler) for h in self.authentication_handlers):
+                # First, so forwarded identity is authenticated by a v2 envelope or not at all.
+                self.authentication_handlers.insert(
+                    0,
+                    SignedForwardedIdentityV2Handler(
+                        forwarded_v2, tenant_header=tenant_header, client_certificate=client_certificate
+                    ),
+                )
         if forwarded is not None and not any(
             isinstance(h, SignedForwardedIdentityHandler) for h in self.authentication_handlers
         ):
             # First, so a forwarded credential is authenticated by its signature or not at all.
             self.authentication_handlers.insert(
-                0, SignedForwardedIdentityHandler(forwarded, tenant_header=tenant_header, on_behalf_of=on_behalf_of)
+                0,
+                SignedForwardedIdentityHandler(
+                    forwarded,
+                    tenant_header=tenant_header,
+                    on_behalf_of=on_behalf_of,
+                    client_certificate=client_certificate,
+                ),
             )
         if self.options.trusts_forwarded_identity and not any(
             isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
         ):
-            self.authentication_handlers.append(ForwardedIdentityHandler(on_behalf_of, tenant_header=tenant_header))
+            self.authentication_handlers.append(
+                ForwardedIdentityHandler(
+                    on_behalf_of, tenant_header=tenant_header, client_certificate=client_certificate
+                )
+            )
         _check_routes(self)
         self._built = True
         return self

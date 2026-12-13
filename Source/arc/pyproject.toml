@@ -30,6 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 server = ["uvicorn[standard]>=0.30"]
+# Signed forwarded identity v2 (ES256) and AuthProxy client-certificate admission.
+forwarded-identity = ["cryptography>=43"]
 
 [project.scripts]
 cratis-arc = "cratis_arc.cli:main"

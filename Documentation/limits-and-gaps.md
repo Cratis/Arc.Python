@@ -22,6 +22,7 @@ Arc for Python implements the language-neutral [Arc HTTP contract](/arc/http-con
 | Analyzers | No compile-time diagnostics. Duplicate routes and invalid declarations raise when the application is built, at startup |
 | Telemetry | No metrics or traces of its own. Arc logs through the standard `logging` module, under the `cratis_arc` loggers. With OpenTelemetry installed, request spans carry the rehearsal attributes and audit events of [rehearsals](rehearsals.md#auditing) |
 | Rehearsal data | The read model overlays of rehearsals and branches cover MongoDB through `Collection[T]`; a raw driver collection reads production. There is no SQL store, so no SQL overlay |
+| Verified callers | [Signed forwarded identity v2](authorization-and-identity.md#signed-forwarded-identity-v2) turns a direct browser session into its persisted person, and gives a forwarded bearer to a verifier you supply. Arc for Python has no counterparts of the verified caller accessor, capability hosting or the personal access token and workload caller adapters of Arc on .NET, and, like Arc on .NET, no nonce store shared by replicas |
 | Tenant selection confirmation | No endpoint for AuthProxy to confirm tenant selections, so the tenant selection audit actions are never recorded |
 
 ## Hosting
@@ -29,6 +30,7 @@ Arc for Python implements the language-neutral [Arc HTTP contract](/arc/http-con
 - Arc must be [mounted at the root](hosting.md#mount-into-another-application) of another ASGI application; under a path prefix every route answers `404`.
 - A mounted Arc application does not get its lifespan from Starlette: forward it, or startup and shutdown callbacks, and so the Chronicle connection, never run.
 - FastAPI has not been verified.
+- [Client-certificate admission](authorization-and-identity.md#require-authproxys-client-certificate), and with it signed forwarded identity v2, needs an ASGI server that terminates TLS and reports the client certificate through the ASGI TLS extension. Uvicorn does not report it.
 - In-memory state, such as an `ObservableSubject` or `InMemoryAvailability`, is per process; it is not shared between workers or replicas.
 
 ## Chronicle
