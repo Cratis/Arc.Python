@@ -1,17 +1,22 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Reading read models in a rehearsal: the rehearsal's own read models on top of production's.
+"""Reading read models in a rehearsal or a branch: its own read models on top of production's.
 
-Chronicle keeps the read models of a rehearsal next to production's, in the same database, with the rehearsal's
-lowercased name as a suffix: the ``accounts`` collection of ``Staging`` is ``accounts~staging``. The rehearsal holds
-only the instances it changed, created or removed, and Chronicle records what it removed, its *tombstones*, in
-``branch-tombstones`` in the rehearsal's own event store database, ``{database}+es+{namespace}~{rehearsal}``.
+Chronicle keeps the read models of a rehearsal and of a branch next to production's, in the same database, with a
+suffix: the ``accounts`` collection of ``Staging`` is ``accounts~staging``, of a branch of production
+``accounts~{branch}`` and of a branch of ``Staging`` ``accounts~staging~{branch}``. Each holds only the instances it
+changed, created or removed, and Chronicle records what it removed, its *tombstones*, with its event store:
 
-A read in a rehearsal runs as one aggregation on production's collection, as Arc on .NET does: production's documents
-less those the rehearsal removed, unioned with the rehearsal's (``$unionWith``), one document per ``_id`` with the
-rehearsal's first (``$group``). The query's filter, sort, skip and limit apply after that, so pages and counts see
-what the rehearsal sees.
+* a rehearsal: ``branch-tombstones`` in its own database, ``{database}+es+{namespace}~{rehearsal}``;
+* a branch of production: ``branch-tombstones~{branch}`` in ``{database}+es+{namespace}``;
+* a branch of a rehearsal: ``branch-tombstones~{branch}`` in the rehearsal's database.
+
+A read through a :class:`~cratis_arc.rehearsals.ReadModelOverlay` runs as one aggregation on production's
+collection, as Arc on .NET does: production's documents less those any layer removed (for a branch of production
+only those production last changed at or before the fork point), unioned with each layer's (``$unionWith``) less what
+nearer layers removed, one document per ``_id`` with the nearest layer first (``$group``). The query's filter, sort,
+skip and limit apply after that, so pages and counts see what the rehearsal or branch sees.
 """
 
 from __future__ import annotations
@@ -21,12 +26,13 @@ import decimal
 import types
 import typing
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 from cratis_arc.concepts import concept_primitive, is_concept
 from cratis_arc.context import is_default_tenant
+from cratis_arc.rehearsals.overlays import OVERLAY_SEPARATOR, ReadModelOverlay, ReadModelOverlayLayer
 
 from .codec import id_field, stored_fields, to_bson
 
@@ -36,10 +42,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_NAMESPACE",
+    "LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD",
     "LAYER_FIELD",
     "SEPARATOR",
     "TOMBSTONES_COLLECTION",
     "ReadModelOverlay",
+    "ReadModelOverlayLayer",
     "TombstoneLocation",
     "TombstoneLocator",
     "chronicle_tombstones",
@@ -47,64 +55,81 @@ __all__ = [
     "overlay_stages",
 ]
 
-SEPARATOR = "~"
-"""Separates a collection, a namespace or a database from the rehearsal it belongs to."""
+SEPARATOR = OVERLAY_SEPARATOR
+"""Separates a collection, a namespace or a database from the rehearsal or branch it belongs to."""
 TOMBSTONES_COLLECTION = "branch-tombstones"
-"""The collection Chronicle keeps the tombstones of a rehearsal in."""
+"""The collection Chronicle keeps the tombstones of a rehearsal in; a branch's is suffixed with the branch."""
 DEFAULT_NAMESPACE = "Default"
 """Chronicle's namespace of the default tenant."""
 LAYER_FIELD = "__cratisOverlayLayer"
+LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD = "__lastHandledEventSequenceNumber"
+"""Where Chronicle keeps the sequence number of the last event that changed a read model."""
 _DOCUMENT_FIELD = "__cratisOverlayDocument"
 
 
 @dataclass(frozen=True)
 class TombstoneLocation:
-    """Where the tombstones of a rehearsal are: a database and a collection, on the tenant's client."""
+    """Where the tombstones of an overlay layer are: a database and a collection, on the tenant's client."""
 
     database: str
     collection: str = TOMBSTONES_COLLECTION
 
 
-TombstoneLocator = Callable[[str | None, str, "MongoDB"], TombstoneLocation | None]
-"""``(tenant, rehearsal, mongodb) -> location``: where the tombstones of ``rehearsal`` (its lowercased name) are for
-``tenant`` (``None`` for the default tenant), or ``None`` when nothing is hidden."""
+TombstoneLocator = Callable[[str | None, ReadModelOverlayLayer, "MongoDB"], TombstoneLocation | None]
+"""``(tenant, layer, mongodb) -> location``: where the tombstones of an overlay layer are for ``tenant`` (``None`` for
+the default tenant), or ``None`` when nothing is hidden."""
 
 
-def chronicle_tombstones(tenant: str | None, rehearsal: str, mongodb: MongoDB) -> TombstoneLocation:
-    """Where Chronicle keeps them: ``branch-tombstones`` in ``{database}+es+{namespace}~{rehearsal}``.
+def chronicle_tombstones(tenant: str | None, layer: ReadModelOverlayLayer | str, mongodb: MongoDB) -> TombstoneLocation:
+    """Where Chronicle keeps them: ``branch-tombstones`` (``branch-tombstones~{branch}`` for a branch) in the event
+    store database of the layer: ``{database}+es+{namespace}``, or ``{database}+es+{namespace}~{rehearsal}`` for a
+    rehearsal and a branch of a rehearsal.
 
     ``{database}`` is the database of the default tenant, the name of the event store, and ``{namespace}`` is the
-    tenant, ``Default`` for the default tenant.
+    tenant, ``Default`` for the default tenant. ``layer`` may be the lowercased name of a rehearsal.
     """
+    if isinstance(layer, str):
+        layer = ReadModelOverlayLayer(rehearsal=layer)
     namespace = DEFAULT_NAMESPACE if is_default_tenant(tenant) else str(tenant)
-    return TombstoneLocation(f"{mongodb.database}+es+{namespace}{SEPARATOR}{rehearsal}")
+    return TombstoneLocation(
+        f"{mongodb.database}+es+{layer.event_store_namespace(namespace)}",
+        layer.event_store_name(TOMBSTONES_COLLECTION),
+    )
 
 
-@dataclass(frozen=True)
-class ReadModelOverlay:
-    """The rehearsal a read reads through: its lowercased (physical) name."""
-
-    rehearsal: str
-
-    def collection(self, name: str) -> str:
-        """The rehearsal's collection of production's ``name``."""
-        return f"{name}{SEPARATOR}{self.rehearsal}"
-
-
-def overlay_stages(collection: str, overlay: ReadModelOverlay, removed: Iterable[Any]) -> list[dict[str, Any]]:
+def overlay_stages(
+    collection: str, overlay: ReadModelOverlay, removed: Sequence[Iterable[Any]]
+) -> list[dict[str, Any]]:
     """The aggregation stages that read production's ``collection`` through ``overlay``, to be followed by those of
-    the query. ``removed`` are the ``_id`` values the rehearsal removed."""
-    stages: list[dict[str, Any]] = []
-    hidden = list(_distinct(removed))
-    if hidden:
-        stages.append({"$match": {"_id": {"$nin": hidden}}})
-    stages.append({"$set": {LAYER_FIELD: 1}})
-    stages.append({"$unionWith": {"coll": overlay.collection(collection), "pipeline": [{"$set": {LAYER_FIELD: 0}}]}})
+    the query. ``removed`` are the ``_id`` values each layer removed, in the order of the layers."""
+    layers = len(overlay.layers)
+    removed = [list(r) for r in removed]
+    stages: list[dict[str, Any]] = [*_without(value for r in removed[:layers] for value in r)]
+    if overlay.fork_point is not None:
+        stages.append(
+            {
+                "$match": {
+                    "$or": [
+                        {LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD: {"$exists": False}},
+                        {LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD: {"$lte": overlay.fork_point}},
+                    ]
+                }
+            }
+        )
+    stages.append({"$set": {LAYER_FIELD: layers}})
+    for layer in range(layers):
+        pipeline = [*_without(value for r in removed[:layer] for value in r), {"$set": {LAYER_FIELD: layer}}]
+        stages.append({"$unionWith": {"coll": overlay.apply(collection, layer), "pipeline": pipeline}})
     stages.append({"$sort": {"_id": 1, LAYER_FIELD: 1}})
     stages.append({"$group": {"_id": "$_id", _DOCUMENT_FIELD: {"$first": "$$ROOT"}}})
     stages.append({"$replaceWith": f"${_DOCUMENT_FIELD}"})
     stages.append({"$unset": LAYER_FIELD})
     return stages
+
+
+def _without(ids: Iterable[Any]) -> list[dict[str, Any]]:
+    hidden = list(_distinct(ids))
+    return [{"$match": {"_id": {"$nin": hidden}}}] if hidden else []
 
 
 def _distinct(values: Iterable[Any]) -> Iterable[Any]:

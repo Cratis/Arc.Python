@@ -81,10 +81,67 @@ AuthProxy sends `x-cratis-forwarded-identity-signature: v1.<keyId>.<timestamp>.<
 - The verifier runs first. A request without a forwarded credential is anonymous to it; one with a credential is authenticated by the signature or refused with `401`. There is no unsigned fallback.
 - An envelope is fresh from 30 seconds ahead to 60 seconds old. Its nonce is accepted once per process.
 - A covered header sent twice, a value with a control or non-ASCII character, or a principal that is not well formed or does not match `x-ms-client-principal-id` is refused.
-- A forward on behalf of another caller (`x-cratis-on-behalf-*`) is not supported and is refused.
+- A forward on behalf of another caller (`x-cratis-on-behalf-*`) is accepted only when its signed assertion verifies too; see [Acting on behalf of a user](#acting-on-behalf-of-a-user). Any other `x-cratis-on-behalf-*` header is refused.
 - Rejections are logged as a fixed reason code, never with a header value or a secret.
 
 The published interoperability vectors of Arc on .NET verify. Run the verifier behind an ingress that is the only way in, and keep the keys out of source control.
+
+### Acting on behalf of a user
+
+AuthProxy can start a session in which a support person or an agent acts on behalf of a user. Arc authorizes such a request as the represented user and keeps who acted: the represented user's roles authorize the request, the actor's never do. AuthProxy forwards the represented user in the usual `x-ms-client-principal` headers plus two of its own:
+
+| Header | Carries |
+| --- | --- |
+| `x-cratis-on-behalf-actor` | The actor's client principal, standard padded base64 of its UTF-8 JSON, in the shape of `x-ms-client-principal` |
+| `x-cratis-on-behalf-assertion` | An RS256 compact JSON Web Signature binding the two |
+
+On-behalf forwarding is off until you give AuthProxy's issuer, audience and public signing keys. Until then a request with either header fails authentication; it never continues as the represented user alone.
+
+```python
+from cratis_arc.on_behalf import OnBehalfOfOptions, OnBehalfOfSigningKey
+
+arc = Arc(
+    "Harbor",
+    options=ArcOptions(
+        forwarded_identity=ForwardedIdentityOptions(audience="harbor", keys=keys),
+        on_behalf_of=OnBehalfOfOptions(
+            issuer="https://authproxy.example.com",
+            audience="https://harbor.example.com",
+            service="harbor",
+            signing_keys=[OnBehalfOfSigningKey("authproxy-2026", os.environ["AUTHPROXY_PUBLIC_KEY_PEM"])],
+        ),
+    ),
+)
+```
+
+Set `issuer` and `audience` to AuthProxy's `OnBehalf:Attestation:Issuer` and `OnBehalf:Attestation:Audience`, and `service` to the name of the application in AuthProxy's `Services` (empty turns the service check off). Each key is an RSA public key of at least 2048 bits in PEM form; a private key, a short or unreadable key, a duplicate key id or a missing issuer, audience or key makes the configuration unusable, logs an error when the application is built, and refuses every forward. `clock_skew` defaults to 30 seconds.
+
+Arc verifies the assertion exactly as Arc on .NET does. It accepts a forward only when:
+
+1. The assertion is a compact JWS with `alg` `RS256` and a `kid` among the keys, without a `crit` header, and its signature verifies.
+2. `iss` is the issuer and `aud` is, or contains, the audience.
+3. `nbf` and `exp` are present, now is within them allowing for the clock skew, and the assertion lives at most five minutes.
+4. `purpose` is `on-behalf-forward`, and `svc` is the service when one is configured.
+5. `principal_hash` is the unpadded base64url SHA-256 of the exact `x-ms-client-principal` value, `sub` is its `userId`, and so is `x-ms-client-principal-id` (decoded from its `UTF-8''` form when it has one).
+6. `actor_hash` is the SHA-256 of the exact `x-cratis-on-behalf-actor` value, and `act.sub` is the actor's `userId`, which is not the represented user's.
+7. The tenant header, when the request has one, is the assertion's `tenant`; `htm`, when present, is the method; `htu`, when present, is an absolute path equal to the path the application received, compared percent-decoded except that `%2F` stays encoded.
+8. `jti` is present and was not accepted before in this process within the assertion's lifetime.
+
+Behind the signed forwarded identity verifier, the envelope must cover both headers too. With `trust_forwarded_identity_headers`, the unsigned headers handler applies the same checks. The first rejected forward in a process is logged as a warning, later ones at debug level.
+
+The actor is `principal.actor`, a `Principal` with its id, name, roles and identity provider; `principal.is_acted_on_behalf_of` tells whether there is one:
+
+```python
+@command
+class CloseTicket(BaseModel):
+    ticket: str
+
+    def handle(self, context: ArcContext) -> None:
+        if context.principal.actor is not None:
+            audit.record(self.ticket, acted_by=context.principal.actor.name, on_behalf_of=context.principal.name)
+```
+
+An on-behalf session is pinned to a rehearsal like it is to its tenant: it runs in the rehearsal AuthProxy's `v3` proof carries, otherwise in production. A rehearsal or availability overrides it asks for itself are refused as `not-proven`, on a Development host too. With the [Chronicle integration](chronicle.md), events record the actor as the cause, on behalf of the represented user.
 
 ### Add what the application knows
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, get_args, get_origin
 from cratis_arc.context import is_default_tenant
 from cratis_arc.services import Services
 
-from .collection import Collection, Database
+from .collection import Collection, Database, OverlaySource
 from .connections import Connection, ConnectionResolution, Connections
 from .naming import NamingPolicy, NamingPolicyName
 from .naming import naming_policy as resolve_naming_policy
@@ -22,6 +22,7 @@ from .overlay import TombstoneLocator, chronicle_tombstones
 if TYPE_CHECKING:
     from cratis_arc.application import Arc
     from cratis_arc.context import ArcContext
+    from cratis_arc.rehearsals.overlays import ReadModelOverlay
 
 __all__ = ["DatabaseNameResolver", "MongoDB", "ServerResolver", "default_database_name"]
 
@@ -67,7 +68,8 @@ class MongoDB:
         max_pool_size: Connections per server and identity; the driver's default when ``None``.
         poll_interval: Seconds between re-runs of observable queries when the server has no change streams. ``None``
             (default) fails such queries with :class:`~cratis_arc_mongodb.ChangeStreamsNotSupported` instead.
-        tombstones: ``(tenant, rehearsal, mongodb) -> TombstoneLocation | None``: where the read models a rehearsal
+        tombstones: ``(tenant, layer, mongodb) -> TombstoneLocation | None``: where the read models a layer of a
+            read-model overlay (a rehearsal or a branch, :class:`~cratis_arc.rehearsals.ReadModelOverlayLayer`)
             removed are recorded. Defaults to where Chronicle keeps them (:func:`chronicle_tombstones`).
         client_options: Further keyword arguments for ``pymongo.AsyncMongoClient``.
     """
@@ -118,20 +120,25 @@ class MongoDB:
         arc.on_shutdown(self.close)
 
     def resolve_service(self, annotation: Any, context: ArcContext) -> Any:
-        """Resolve ``Collection[T]``, ``Database`` and ``AsyncMongoClient`` for the tenant of ``context``; in a
-        rehearsal, collections read the rehearsal's read models on top of production's."""
-        from cratis_arc.rehearsals.resolution import rehearsal_of
+        """Resolve ``Collection[T]``, ``Database`` and ``AsyncMongoClient`` for the tenant of ``context``.
+
+        Collections read through the overlay of the work at the time of each read
+        (:func:`~cratis_arc.rehearsals.current_read_model_overlay`): in a rehearsal its read models on top of
+        production's, in an entered branch the branch's."""
+        from cratis_arc.rehearsals.overlays import current_read_model_overlay
         from pymongo import AsyncMongoClient
 
         tenant = context.tenant_id
-        rehearsal = rehearsal_of(context).rehearsal
-        physical = rehearsal.physical_name if rehearsal is not None else None
+
+        def overlay() -> ReadModelOverlay:
+            return current_read_model_overlay(context)
+
         origin = get_origin(annotation)
         if origin is Collection:
             (document_type,) = get_args(annotation)
-            return self.collection(document_type, tenant, rehearsal=physical)
+            return Collection(self, document_type, tenant, overlay=overlay)
         if annotation is Database:
-            return self.database_for(tenant, rehearsal=physical)
+            return Database(self, tenant, overlay=overlay)
         if annotation is AsyncMongoClient or origin is AsyncMongoClient:
             return self.connections.base_client()
         return Services.NOT_RESOLVED
@@ -145,14 +152,22 @@ class MongoDB:
         *,
         name: str | None = None,
         rehearsal: str | None = None,
+        overlay: OverlaySource | None = None,
     ) -> Collection[T]:
         """The typed collection of ``document_type`` for ``tenant``, outside a command or query (jobs, startup).
-        With ``rehearsal``, reads see that rehearsal's read models on top of production's."""
-        return Collection(self, document_type, tenant, name=name, rehearsal=rehearsal.lower() if rehearsal else None)
 
-    def database_for(self, tenant: str | None = None, *, rehearsal: str | None = None) -> Database:
-        """The database of ``tenant``; with ``rehearsal``, its collections read through that rehearsal."""
-        return Database(self, tenant, rehearsal=rehearsal.lower() if rehearsal else None)
+        With ``rehearsal``, reads see that rehearsal's read models on top of production's; with ``overlay`` they go
+        through it, for example ``current_read_model_overlay`` to follow the current work.
+        """
+        return Collection(
+            self, document_type, tenant, name=name, rehearsal=rehearsal.lower() if rehearsal else None, overlay=overlay
+        )
+
+    def database_for(
+        self, tenant: str | None = None, *, rehearsal: str | None = None, overlay: OverlaySource | None = None
+    ) -> Database:
+        """The database of ``tenant``; with ``rehearsal`` or ``overlay``, its collections read through it."""
+        return Database(self, tenant, rehearsal=rehearsal.lower() if rehearsal else None, overlay=overlay)
 
     def watcher(self, connection: Connection) -> DatabaseWatcher:
         """The shared change stream of a connection's database."""

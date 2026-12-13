@@ -15,18 +15,21 @@ whatever the test gives. :class:`CommandScenario` runs commands through the real
 
 Reactors, reducers and projections do not run; give the read models a command reads with
 :meth:`CommandScenario.given_read_model`. A rehearsal's event store is the fake store of its namespace,
-``{namespace}~{rehearsal}``, and its events carry the rehearsal in their context.
+``{namespace}~{rehearsal}``, and its events carry the rehearsal in their context. A branch started through the fake
+branches is a :class:`FakeBranch`; its event store is the fake store of ``{namespace}~{main or rehearsal}~{branch}``,
+and its events carry the branch.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from cratis_arc import Arc, CommandResult, Principal
+from cratis_arc.rehearsals.overlays import branch_suffix_for
 from cratis_arc.testing import Scenario
 from cratis_chronicle import (
     DEFAULT_NAMESPACE,
@@ -39,7 +42,15 @@ from cratis_chronicle import (
     EventContext,
     EventSequenceNumber,
 )
-from cratis_chronicle.branches import NAMESPACE_SEPARATOR
+from cratis_chronicle.branches import (
+    MAIN_ORIGIN,
+    NAMESPACE_SEPARATOR,
+    BranchLease,
+    BranchNotFoundError,
+    BranchReference,
+    BranchStatus,
+    ensure_valid_rehearsal_name,
+)
 from cratis_chronicle.correlation import current_causation, current_correlation_id, current_identity
 from cratis_chronicle.events import event_type_of, is_event_type
 from cratis_chronicle.read_models import read_model_descriptor_of
@@ -48,6 +59,7 @@ from .extension import Chronicle
 
 __all__ = [
     "CommandScenario",
+    "FakeBranch",
     "FakeBranches",
     "FakeEventLog",
     "FakeEventStore",
@@ -140,6 +152,7 @@ class FakeEventLog:
                 caused_by=current_identity(),
                 subject=source,
                 rehearsal=self._store.rehearsal,
+                branch=self._store.branch_reference,
             )
             self.events.append(AppendedEvent(context, event))
             self._store.stores.appended.append(self.events[-1])
@@ -197,9 +210,48 @@ class FakeReadModels:
         return self.instances.get((read_model_descriptor_of(read_model).id, str(key)))
 
 
+@dataclass
+class FakeBranch:
+    """A branch started through :class:`FakeBranches`, with the attributes of :class:`cratis_chronicle.Branch`."""
+
+    stores: FakeEventStores
+    name: str
+    id: str
+    origin: str
+    fork_point: int
+    namespace: str
+    lease: BranchLease
+    tags: tuple[str, ...] = ()
+    status: BranchStatus = BranchStatus.ACTIVE
+    merged: list[int] | None = None
+    """The sequence numbers of the events merged, every event when empty, once merged."""
+
+    @property
+    def reference(self) -> BranchReference:
+        return BranchReference(self.name, self.id)
+
+    async def renew(self) -> FakeBranch:
+        self.status = BranchStatus.ACTIVE
+        return self
+
+    async def discard(self) -> FakeBranch:
+        self.status = BranchStatus.DISCARDED
+        return self
+
+    async def merge(self, events: Iterable[int] | None = None) -> FakeBranch:
+        self.merged = list(events or ())
+        self.status = BranchStatus.MERGED
+        return self
+
+    async def get_event_store(self) -> FakeEventStore:
+        store = self.stores.store(self.namespace)
+        store.branch = self.name
+        return store
+
+
 class FakeBranches:
-    """Records the rehearsals registered in a namespace, like :class:`cratis_chronicle.branches.Branches` does with
-    the kernel."""
+    """The rehearsals and branches of a namespace, like :class:`cratis_chronicle.branches.Branches` with the kernel:
+    rehearsals registered, branches started, found and merged."""
 
     def __init__(self, store: FakeEventStore) -> None:
         self._store = store
@@ -209,6 +261,53 @@ class FakeBranches:
 
     async def for_rehearsal(self, rehearsal: str) -> FakeEventStore:
         return self._store.stores.store(f"{self._store.namespace}{NAMESPACE_SEPARATOR}{rehearsal.lower()}")
+
+    async def merge_rehearsal(self, rehearsal: str, events: Iterable[int] | None = None) -> None:
+        self._store.stores.merged_rehearsals.append((self._store.namespace, rehearsal, list(events or ())))
+
+    async def start(
+        self,
+        name: str,
+        branch_id: str,
+        lease: BranchLease,
+        *,
+        rehearsal: str | None = None,
+        tags: Iterable[str] = (),
+    ) -> FakeBranch:
+        lease.ensure_valid()
+        origin = MAIN_ORIGIN if rehearsal is None else ensure_valid_rehearsal_name(rehearsal)
+        segment = "main" if rehearsal is None else rehearsal.lower()
+        origin_namespace = self._store.namespace if rehearsal is None else f"{self._store.namespace}~{segment}"
+        events = self._store.stores.store(origin_namespace).event_log.events
+        branch = FakeBranch(
+            stores=self._store.stores,
+            name=name,
+            id=branch_id,
+            origin=origin,
+            fork_point=events[-1].context.sequence_number if events else EventSequenceNumber.UNAVAILABLE,
+            namespace=NAMESPACE_SEPARATOR.join((self._store.namespace, segment, branch_suffix_for(branch_id))),
+            lease=lease,
+            tags=tuple(tags),
+        )
+        self._store.stores.branches[(self._store.namespace, name, branch_id)] = branch
+        return branch
+
+    async def get(self, name: str, branch_id: str) -> FakeBranch | None:
+        return self._store.stores.branches.get((self._store.namespace, name, branch_id))
+
+    async def get_open(self, name: str) -> list[FakeBranch]:
+        open_statuses = (BranchStatus.ACTIVE, BranchStatus.EXPIRING, BranchStatus.EXPIRED)
+        return [
+            b
+            for (namespace, branch_name, _), b in self._store.stores.branches.items()
+            if namespace == self._store.namespace and branch_name == name and b.status in open_statuses
+        ]
+
+    async def _get_required(self, name: str, branch_id: str) -> FakeBranch:
+        branch = await self.get(name, branch_id)
+        if branch is None:
+            raise BranchNotFoundError(name, branch_id)
+        return branch
 
 
 class FakeEventStore:
@@ -221,12 +320,24 @@ class FakeEventStore:
         self.event_log = FakeEventLog(self)
         self.read_models = FakeReadModels()
         self.branches = FakeBranches(self)
+        self.branch: str | None = None
+        """The name of the branch this is the event store of, if it is a branch's."""
+
+    @property
+    def branch_reference(self) -> BranchReference | None:
+        """The branch the events appended here belong to, if any."""
+        if self.branch is None:
+            return None
+        found = (b for b in self.stores.branches.values() if b.namespace == self.namespace)
+        branch = next(found, None)
+        return branch.reference if branch is not None else None
 
     @property
     def rehearsal(self) -> str | None:
-        """The rehearsal of the namespace, by the name it was registered with, or ``None`` for production."""
+        """The rehearsal of the namespace, by the name it was registered with, or ``None`` for production and a
+        branch of production."""
         parts = self.namespace.split(NAMESPACE_SEPARATOR)
-        if len(parts) < 2:
+        if len(parts) < 2 or (len(parts) == 3 and parts[1] == "main"):
             return None
         production, physical = parts[0], parts[1]
         registered = (r for n, r, _ in self.stores.registered_rehearsals if n == production and r.lower() == physical)
@@ -255,6 +366,10 @@ class FakeEventStores:
     """Every append call: the event source id and the events, accepted or not."""
     registered_rehearsals: list[tuple[str, str, bool]] = field(default_factory=list)
     """Every rehearsal registered: the production namespace, the rehearsal and whether merging is allowed."""
+    merged_rehearsals: list[tuple[str, str, list[int]]] = field(default_factory=list)
+    """Every rehearsal merged: the production namespace, the rehearsal and the events merged (all when empty)."""
+    branches: dict[tuple[str, str, str], FakeBranch] = field(default_factory=dict)
+    """Every branch started, by its production namespace, name and id."""
     _errors: list[str] = field(default_factory=list, init=False, repr=False)
 
     def store(self, namespace: str = DEFAULT_NAMESPACE) -> FakeEventStore:

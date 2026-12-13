@@ -14,6 +14,8 @@ Work in a rehearsal uses the rehearsal's event store, ``{namespace}~{rehearsal}`
 never in production's. Every declared rehearsal is registered with Chronicle, with its merge setting, in the default
 namespace on startup and in any other the first time work runs in it. The reactors of a rehearsal's event store run
 in the rehearsal, so they resolve its configuration and services.
+
+Work entered in a branch (:class:`~cratis_arc_chronicle.Branches`) uses the branch's event store.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from cratis_chronicle.branches import rehearsal_namespace
 
 from .appending import EventsResponseHandler
 from .auditing import AUDIT_EVENT_TYPES, ChronicleAudit
+from .branches import BranchOfAnotherNamespace, EnteredBranch, branch_context, entered_branch
 from .event_model import contributor
 from .resolution import resolve
 
@@ -254,25 +257,71 @@ class Chronicle:
         assert self.event_stores is not None
         return await asyncio.create_task(self.event_stores.get(namespace), context=detached_context(scope))
 
-    def namespace_of(self, context: ArcContext) -> str:
-        """The namespace of the tenant ``context`` runs for."""
-        return self.namespace_for_tenant(context.tenant_id)
-
-    def event_store_namespace_of(self, context: ArcContext) -> str:
-        """The namespace of the event store ``context`` works with: the tenant's, or in a rehearsal the rehearsal's,
-        ``{namespace}~{rehearsal}``."""
-        namespace = self.namespace_of(context)
-        rehearsal = rehearsal_of(context).rehearsal
-        return namespace if rehearsal is None else rehearsal_namespace(namespace, rehearsal.name)
-
-    async def event_store_for(self, context: ArcContext) -> EventStore:
-        """The event store of the tenant's namespace, or in a rehearsal the rehearsal's event store.
+    async def open_production(self, namespace: str) -> EventStore:
+        """The event store of the production ``namespace``.
 
         Raises:
             UnresolvedDependencyError: Chronicle is not started, or the kernel cannot be reached.
         """
         if self.event_stores is None:
             raise UnresolvedDependencyError(ChronicleClient, "Chronicle is not started")
+        try:
+            return await self._open(namespace, PRODUCTION)
+        except ChronicleError as error:
+            logger.warning("Chronicle is unavailable: %s", error)
+            raise UnresolvedDependencyError(ChronicleClient) from error
+
+    async def open_branch(self, entered: EnteredBranch) -> EventStore:
+        """The event store of the branch ``entered``, opened detached from the current operation: its reactors run in
+        the branch's origin with the branch entered.
+
+        Raises:
+            UnresolvedDependencyError: Chronicle is not started, or the kernel cannot be reached.
+        """
+        if self.event_stores is None:
+            raise UnresolvedDependencyError(ChronicleClient, "Chronicle is not started")
+        try:
+            return await asyncio.create_task(entered.branch.get_event_store(), context=branch_context(entered))
+        except ChronicleError as error:
+            logger.warning("Chronicle is unavailable: %s", error)
+            raise UnresolvedDependencyError(ChronicleClient) from error
+
+    def _entered_branch_of(self, context: ArcContext) -> EnteredBranch | None:
+        entered = entered_branch()
+        if entered is None:
+            return None
+        namespace = self.namespace_of(context)
+        if entered.branch.namespace.split("~", 1)[0] != namespace:
+            raise BranchOfAnotherNamespace(entered.branch.name, namespace)
+        return entered
+
+    def namespace_of(self, context: ArcContext) -> str:
+        """The namespace of the tenant ``context`` runs for."""
+        return self.namespace_for_tenant(context.tenant_id)
+
+    def event_store_namespace_of(self, context: ArcContext) -> str:
+        """The namespace of the event store ``context`` works with: the tenant's, in a rehearsal the rehearsal's,
+        ``{namespace}~{rehearsal}``, and in an entered branch the branch's."""
+        entered = self._entered_branch_of(context)
+        if entered is not None:
+            return entered.branch.namespace
+        namespace = self.namespace_of(context)
+        rehearsal = rehearsal_of(context).rehearsal
+        return namespace if rehearsal is None else rehearsal_namespace(namespace, rehearsal.name)
+
+    async def event_store_for(self, context: ArcContext) -> EventStore:
+        """The event store of the tenant's namespace, in a rehearsal the rehearsal's event store, and in an entered
+        branch the branch's.
+
+        Raises:
+            UnresolvedDependencyError: Chronicle is not started, or the kernel cannot be reached.
+            BranchOfAnotherNamespace: The entered branch is not a branch of the tenant's namespace.
+        """
+        if self.event_stores is None:
+            raise UnresolvedDependencyError(ChronicleClient, "Chronicle is not started")
+        entered = self._entered_branch_of(context)
+        if entered is not None:
+            return await self.open_branch(entered)
         namespace = self.namespace_of(context)
         rehearsal = rehearsal_of(context).rehearsal
         try:

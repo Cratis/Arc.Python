@@ -41,6 +41,7 @@ from .identity import (
     registered_identity_providers,
 )
 from .naming import DisplayStyle
+from .on_behalf import OnBehalfOfOptions, OnBehalfOfSigningKeys
 from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutcome, QueryFilter, QueryPipeline
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
@@ -87,6 +88,9 @@ class ArcOptions:
             Only behind ingress that strips them from clients. ``None`` trusts them in Development only.
         forwarded_identity: Verify the identity AuthProxy forwards and signs (:class:`ForwardedIdentityOptions`).
             Behind AuthProxy a request runs in a rehearsal only under its ``v3`` proof.
+        on_behalf_of: Verify the on-behalf sessions AuthProxy forwards for a support person or an agent
+            (:class:`~cratis_arc.on_behalf.OnBehalfOfOptions`). Without it, a request carrying
+            ``x-cratis-on-behalf-*`` headers fails authentication.
         correlation_header: The correlation header name.
         query_http_method: ``True`` registers the RFC ``QUERY`` method beside ``GET`` on query routes.
         display_names: How declared ids are shown by the structure and the event model.
@@ -106,6 +110,7 @@ class ArcOptions:
     introspection: Literal["anonymous", "authenticated", False] | None = None
     trust_forwarded_identity_headers: bool | None = None
     forwarded_identity: ForwardedIdentityOptions | None = None
+    on_behalf_of: OnBehalfOfOptions | None = None
     correlation_header: str = "X-Correlation-ID"
     query_http_method: bool = True
     display_names: DisplayStyle = "pascal_case"
@@ -509,19 +514,24 @@ class Arc:
             self.identity_provider = providers[0] if providers else None
 
         forwarded = self.options.forwarded_identity
+        on_behalf_of = self.options.on_behalf_of
+        tenancy = self.options.tenancy
+        tenant_header = tenancy.header if tenancy.resolver == "header" else None
+        if on_behalf_of is not None and on_behalf_of.enabled:
+            problem = OnBehalfOfSigningKeys.of(on_behalf_of).problem
+            if problem is not None:
+                logger.error("On-behalf forwarding is misconfigured and refuses every forward: %s", problem)
         if forwarded is not None and not any(
             isinstance(h, SignedForwardedIdentityHandler) for h in self.authentication_handlers
         ):
             # First, so a forwarded credential is authenticated by its signature or not at all.
-            tenancy = self.options.tenancy
-            tenant_header = tenancy.header if tenancy.resolver == "header" else None
             self.authentication_handlers.insert(
-                0, SignedForwardedIdentityHandler(forwarded, tenant_header=tenant_header)
+                0, SignedForwardedIdentityHandler(forwarded, tenant_header=tenant_header, on_behalf_of=on_behalf_of)
             )
         if self.options.trusts_forwarded_identity and not any(
             isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
         ):
-            self.authentication_handlers.append(ForwardedIdentityHandler())
+            self.authentication_handlers.append(ForwardedIdentityHandler(on_behalf_of, tenant_header=tenant_header))
         _check_routes(self)
         self._built = True
         return self

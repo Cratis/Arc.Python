@@ -137,8 +137,9 @@ jobs:
     timeout-minutes: 30
     services:
       chronicle:
-        # Pinned by digest: a kernel with rehearsals and branches. Its MongoDB is published for the read model overlay.
-        image: cratis/chronicle:19.241.0-development@sha256:86699d94d0fafcd4df82327ed887064d47419ef9350fdbf6889b13aacc11e797
+        # Pinned by digest: a kernel with rehearsals, branches and the branch discard fix. Its MongoDB is published for
+        # the read model overlays.
+        image: cratis/chronicle:19.243.0-development@sha256:8064dd57c061e59155884fad146f40bcc951c7e06ccca5ae9557abc9e187e973
         ports:
           - 35000:35000
           - 27017:27017

@@ -15,6 +15,13 @@ from cratis_arc.responses import register_handled_type
 
 from .appending import COMMAND_CAUSATION, EventsResponseHandler, ForEventSource, event_source_id_for, is_appendable
 from .auditing import ChronicleAudit
+from .branches import (
+    BranchCannotStartInABranch,
+    Branches,
+    BranchOfAnotherNamespace,
+    branch_read_model_overlay,
+    entered_branch,
+)
 from .event_model import event_model_contribution
 from .extension import Chronicle, ClientEventStores, EventStoreProvider, artifacts_of, default_namespace_for_tenant
 from .resolution import ReadModelInstanceNotFoundError, is_chronicle_read_model
@@ -28,6 +35,9 @@ except PackageNotFoundError:  # pragma: no cover
     __version__ = "0.0.0"
 
 __all__ = [
+    "BranchCannotStartInABranch",
+    "BranchOfAnotherNamespace",
+    "Branches",
     "COMMAND_CAUSATION",
     "Chronicle",
     "ChronicleAudit",
@@ -38,7 +48,9 @@ __all__ = [
     "ReadModelInstanceNotFoundError",
     "__version__",
     "artifacts_of",
+    "branch_read_model_overlay",
     "default_namespace_for_tenant",
+    "entered_branch",
     "event_model_contribution",
     "event_source_id_for",
     "is_appendable",

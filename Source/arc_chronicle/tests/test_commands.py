@@ -2,6 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 import uuid
+from dataclasses import replace
 
 import pytest
 from chronicle_library.books import (
@@ -24,6 +25,7 @@ from cratis_arc.testing import user
 from cratis_arc_chronicle import Chronicle
 from cratis_arc_chronicle.testing import CommandScenario, FakeEventStores
 from cratis_chronicle import DEFAULT_NAMESPACE
+from cratis_chronicle.events import Identity
 from starlette.testclient import TestClient
 
 
@@ -63,6 +65,24 @@ async def test_appends_for_the_key_with_correlation_identity_and_causation(scena
     assert appended.context.causation[-1].properties["commandType"] == "BorrowBook"
     assert result.events == [BookBorrowed("ada")]
     assert "response" not in result.to_wire()
+
+
+async def test_an_actor_on_behalf_of_the_caller_is_recorded_as_the_cause_on_behalf_of_the_caller(
+    stores: FakeEventStores,
+) -> None:
+    represented = replace(user("user-id", "User"), actor=user("support-person-id", "Support"))
+    scenario = CommandScenario(application(stores), principal=represented)
+    book_id = book()
+
+    await scenario.execute(AddBook(id=book_id, title="Dune", isbn="1"))
+
+    appended = scenario.should_have_appended(BookAdded("Dune", "1"), event_source_id=book_id)
+    assert appended.context.caused_by == Identity(
+        subject="support-person-id",
+        name="Support",
+        user_name="Support",
+        on_behalf_of=Identity(subject="user-id", name="User", user_name="User"),
+    )
 
 
 async def test_a_concept_id_field_is_the_event_source(scenario: CommandScenario) -> None:

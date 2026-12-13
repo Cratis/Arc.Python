@@ -10,8 +10,8 @@ the rehearsal AuthProxy confirmed, the availability overrides and their permissi
 request behind AuthProxy run in a rehearsal.
 
 A request without a forwarded credential is anonymous to the verifier. One with a credential is authenticated by the
-signature or not at all: there is no unsigned fallback. On-behalf forwarding is not supported, so a request carrying
-on-behalf headers is rejected.
+signature or not at all: there is no unsigned fallback. An on-behalf session, whose ``x-cratis-on-behalf-*`` headers
+the envelope covers, must also carry an assertion that verifies (:mod:`cratis_arc.on_behalf`), or it is rejected.
 """
 
 from __future__ import annotations
@@ -27,8 +27,11 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+
+if TYPE_CHECKING:
+    from .on_behalf import OnBehalfOfOptions, OnBehalfOfReplayCache
 
 from .authentication import AuthenticationRequest, AuthenticationResult, principal_from_client_principal
 
@@ -501,6 +504,8 @@ class SignedForwardedIdentityHandler:
         now: The current time in Unix seconds; the system clock by default.
         replays: Where accepted nonces are remembered; the cache the process shares by default.
         report: Receives a fixed reason code for every rejected credential; never a header value or a secret.
+        on_behalf_of: How to verify on-behalf sessions; ``None`` rejects them.
+        on_behalf_replays: Where accepted on-behalf assertions are remembered; the cache the process shares by default.
 
     Raises:
         InvalidForwardedIdentityConfiguration: The options are not valid.
@@ -514,8 +519,12 @@ class SignedForwardedIdentityHandler:
         now: Callable[[], int] | None = None,
         replays: ForwardedIdentityReplayCache | None = None,
         report: Callable[[str], None] | None = None,
+        on_behalf_of: OnBehalfOfOptions | None = None,
+        on_behalf_replays: OnBehalfOfReplayCache | None = None,
     ) -> None:
         self._configuration = _read_configuration(options)
+        self._on_behalf_of = on_behalf_of
+        self._on_behalf_replays = on_behalf_replays
         self._tenant_header = tenant_header.strip().lower() if tenant_header and tenant_header.strip() else None
         self._now = now or (lambda: int(time.time()))
         self._replays = replays or SHARED_REPLAYS
@@ -558,14 +567,56 @@ class SignedForwardedIdentityHandler:
         subject = decode_header_value(canonical.headers[PRINCIPAL_ID_HEADER])
         if client is None or subject is None or not subject.strip() or client["userId"] != subject:
             return self._reject(REJECTED)
-        if any(name.startswith(ON_BEHALF_PREFIX) for name in canonical.headers):
-            return self._reject(INVALID_ACTOR)
         expires_at = envelope.timestamp + PAST_SECONDS
         if not self._replays.try_reserve(configuration.audience, envelope.key_id, envelope.nonce, expires_at, now):
             return self._reject(REJECTED)
+        principal = _principal(client, subject)
+        if any(name.startswith(ON_BEHALF_PREFIX) for name in canonical.headers):
+            principal = self._on_behalf(request, canonical, raw_target, client, principal)
+            if principal is None:
+                return self._reject(INVALID_ACTOR)
         proof = None
         if envelope.covers_rehearsal:
             proof = ForwardedRehearsalProof(
                 *(canonical.headers.get(name) or None for name in REHEARSAL_HEADERS)  # type: ignore[arg-type]
             )
-        return AuthenticationResult("authenticated", _principal(client, subject), rehearsal_proof=proof)
+        return AuthenticationResult("authenticated", principal, rehearsal_proof=proof)
+
+    def _on_behalf(
+        self,
+        request: AuthenticationRequest,
+        canonical: CanonicalRequest,
+        raw_target: str,
+        client: dict[str, Any],
+        principal: Any,
+    ) -> Any:
+        """The principal with its verified actor, from the covered headers only; ``None`` when the forward does not
+        verify. Only the two on-behalf headers of the contract may be present."""
+        from .on_behalf import ACTOR_HEADER, ASSERTION_HEADER, OnBehalfOfForward, attach_actor
+
+        headers = canonical.headers
+        if any(n.startswith(ON_BEHALF_PREFIX) and n not in (ACTOR_HEADER, ASSERTION_HEADER) for n in headers):
+            return None
+        actor = headers.get(ACTOR_HEADER)
+        strict = _read_client_principal(actor) if actor else None
+        if strict is None:
+            return None
+        forward = OnBehalfOfForward(
+            principal=headers[PRINCIPAL_HEADER],
+            principal_id=headers[PRINCIPAL_ID_HEADER],
+            actor=actor,
+            assertion=headers.get(ASSERTION_HEADER),
+            tenant=headers.get(self._tenant_header) if self._tenant_header else None,
+            method=request.method,
+            path=raw_target.split("?", 1)[0],
+        )
+        verified, _, _ = attach_actor(
+            forward,
+            principal,
+            client["userId"],
+            self._on_behalf_of,
+            float(self._now()),
+            replays=self._on_behalf_replays,
+            strict_actor=strict,
+        )
+        return verified

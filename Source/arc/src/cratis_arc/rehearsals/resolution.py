@@ -14,6 +14,10 @@ A request asks for a rehearsal with ``x-cratis-rehearsal`` and carries its avail
   the caller and the caller satisfies its policy. Overrides apply only inside a rehearsal that lets the caller use
   them, as far as its permission goes; production always runs as declared.
 
+An on-behalf session (a principal with an actor) is pinned like its tenant: it runs in the rehearsal a verified proof
+carries, otherwise in production, and a rehearsal or overrides it asks for itself are refused as ``not-proven``, on a
+Development host too.
+
 A rehearsal that is not allowed is refused with ``403`` and a body saying why (``{"refusal": "not-available"}``);
 it is never silently run in production. The ``x-cratis-branch`` header is never read.
 """
@@ -164,6 +168,13 @@ async def resolve_rehearsal(
         proven = proof.rehearsal is not None or proof.availability_overrides is not None
         trust = RehearsalTrust.PROOF if proven else RehearsalTrust.DEFAULT
         return _accept(arc, proof.rehearsal, proof.availability_overrides, permission, trust, overrides_malformed)
+
+    if context.principal.actor is not None:
+        # On-behalf sessions pin the rehearsal: only what AuthProxy's proof carries, never what the session asks for.
+        if requested is not None:
+            return RehearsalResolution(refusal=RehearsalRefusal.NOT_PROVEN, requested=requested)
+        dropped = overrides is not None or overrides_malformed
+        return _accept(arc, None, None, OverridePermission.NONE, RehearsalTrust.DEFAULT, dropped)
 
     if arc.options.is_development:
         return _accept(

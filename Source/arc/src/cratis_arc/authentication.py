@@ -12,7 +12,9 @@ run after a handler authenticated the request.
 
 :class:`ForwardedIdentityHandler` reads the ``x-ms-client-principal`` headers that Azure Container Apps, Azure App
 Service and Cratis Lens send. Unsigned forwarded headers authenticate nothing unless the application opts in
-(``ArcOptions.trust_forwarded_identity_headers``), and only behind ingress that strips them from clients.
+(``ArcOptions.trust_forwarded_identity_headers``), and only behind ingress that strips them from clients. An
+on-behalf session (``x-cratis-on-behalf-*``) is authenticated only when its assertion verifies
+(:mod:`cratis_arc.on_behalf`).
 """
 
 from __future__ import annotations
@@ -21,11 +23,15 @@ import base64
 import binascii
 import json
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from .context import ANONYMOUS, Claim, Principal
+
+if TYPE_CHECKING:
+    from .on_behalf import OnBehalfOfOptions, OnBehalfOfReplayCache
 
 __all__ = [
     "AuthenticationHandler",
@@ -125,13 +131,40 @@ def principal_from_client_principal(payload: Mapping[str, Any], *, user_id: str 
 class ForwardedIdentityHandler:
     """Authenticates from ``x-ms-client-principal``, ``-id`` and ``-name`` headers.
 
-    Requests without the headers are anonymous; a header that cannot be decoded fails authentication.
+    Requests without the headers are anonymous; a header that cannot be decoded fails authentication. A request with
+    an on-behalf header (``x-cratis-on-behalf-actor`` or ``-assertion``) is authenticated as the represented user,
+    with the actor as :attr:`~cratis_arc.Principal.actor`, only when ``on_behalf_of`` is given and its assertion
+    verifies; otherwise authentication fails.
+
+    Args:
+        on_behalf_of: How to verify on-behalf sessions; ``None`` refuses them.
+        tenant_header: The tenant header the host resolves tenants from, which an assertion binds.
+        now: The current time in Unix seconds; the system clock by default.
+        replays: Where accepted assertions are remembered; the cache the process shares by default.
     """
 
+    def __init__(
+        self,
+        on_behalf_of: OnBehalfOfOptions | None = None,
+        *,
+        tenant_header: str | None = None,
+        now: Callable[[], float] | None = None,
+        replays: OnBehalfOfReplayCache | None = None,
+    ) -> None:
+        self.on_behalf_of = on_behalf_of
+        self.tenant_header = tenant_header.strip().lower() if tenant_header and tenant_header.strip() else None
+        self._now = now or time.time
+        self._replays = replays
+
     async def authenticate(self, request: AuthenticationRequest) -> AuthenticationResult:
+        from .on_behalf import ACTOR_HEADER, ASSERTION_HEADER, OnBehalfOfFailures, is_on_behalf_forward
+
         encoded = request.headers.get("x-ms-client-principal")
         user_id = request.headers.get("x-ms-client-principal-id", "")
         name = request.headers.get("x-ms-client-principal-name", "")
+        on_behalf = is_on_behalf_forward(request.headers)
+        if on_behalf and (not encoded or not user_id):
+            return AuthenticationResult.failed(OnBehalfOfFailures.MISSING_REPRESENTED_USER)
         if not encoded and not user_id:
             return AuthenticationResult.anonymous()
         payload: dict[str, Any] = {}
@@ -145,9 +178,41 @@ class ForwardedIdentityHandler:
                 return AuthenticationResult.failed("The forwarded client principal could not be read")
             payload = decoded
         principal = principal_from_client_principal(payload, user_id=user_id, name=name)
+        if on_behalf:
+            return self._on_behalf(request, principal, payload, ACTOR_HEADER, ASSERTION_HEADER)
         if not principal.is_authenticated:
             return AuthenticationResult.anonymous()
         return AuthenticationResult.authenticated(principal)
+
+    def _on_behalf(
+        self, request: AuthenticationRequest, principal: Principal, payload: Mapping[str, Any], *names: str
+    ) -> AuthenticationResult:
+        from .on_behalf import OnBehalfOfForward, attach_actor
+
+        raw = list(request.raw_headers) or list(request.headers.items())
+
+        def single(name: str) -> str | None:
+            values = [v for k, v in raw if k.lower() == name]
+            return ",".join(values) if values else None
+
+        actor_header, assertion_header = names
+        target = request.raw_target.split("?", 1)[0] if request.raw_target is not None else request.path
+        forward = OnBehalfOfForward(
+            principal=request.headers.get("x-ms-client-principal", ""),
+            principal_id=request.headers.get("x-ms-client-principal-id", ""),
+            actor=single(actor_header),
+            assertion=single(assertion_header),
+            tenant=request.headers.get(self.tenant_header) if self.tenant_header else None,
+            method=request.method,
+            path=target,
+        )
+        represented = str(payload.get("userId") or "")
+        verified, failure, _ = attach_actor(
+            forward, principal, represented, self.on_behalf_of, self._now(), replays=self._replays
+        )
+        if verified is None:
+            return AuthenticationResult.failed(failure or "")
+        return AuthenticationResult.authenticated(verified)
 
 
 class AuthenticationRefused(Exception):

@@ -328,11 +328,133 @@ async def test_a_principal_that_is_not_well_formed_or_not_the_subject_is_rejecte
     assert result.outcome == "failed"
 
 
-async def test_an_on_behalf_forward_is_not_supported() -> None:
-    headers = identity(**{"x-cratis-on-behalf-actor": "a"})
+# -- on-behalf forwards under the published vector material -------------------------------------------------------
+
+
+def on_behalf_verifier(options: Any = None) -> Any:
+    from cratis_arc.on_behalf import OnBehalfOfReplayCache
+
+    from .test_on_behalf import OPTIONS as ON_BEHALF
+
+    reasons: list[str] = []
+    handler = SignedForwardedIdentityHandler(
+        OPTIONS,
+        now=lambda: VECTOR_TIME,
+        replays=ForwardedIdentityReplayCache(),
+        report=reasons.append,
+        on_behalf_of=ON_BEHALF if options is None else options,
+        on_behalf_replays=OnBehalfOfReplayCache(),
+    )
+    handler.reasons = reasons  # type: ignore[attr-defined]
+    return handler
+
+
+def on_behalf_headers(assertion: str | None = None, **claims: Any) -> dict[str, str]:
+    """The published v1 vector's principal, acted for by a support person, with an assertion signed for its target."""
+    from .test_on_behalf import client_principal, sign
+
+    actor = client_principal("support-person-id", "support@example.com", ["support"])
+    signed = {
+        "iss": "https://authproxy.example.com",
+        "aud": "https://app.example.com",
+        "nbf": VECTOR_TIME,
+        "exp": VECTOR_TIME + 60,
+        "jti": secrets.token_hex(16),
+        "purpose": "on-behalf-forward",
+        "sub": "u",
+        "act": {"sub": "support-person-id"},
+        "principal_hash": base64.urlsafe_b64encode(hashlib.sha256(VECTOR_PRINCIPAL.encode()).digest())
+        .decode()
+        .rstrip("="),
+        "actor_hash": base64.urlsafe_b64encode(hashlib.sha256(actor.encode()).digest()).decode().rstrip("="),
+        "htm": "POST",
+        "htu": "/base/a%2fb",
+        **claims,
+    }
+    headers = identity(**{"x-cratis-on-behalf-actor": actor})
+    headers["x-cratis-on-behalf-assertion"] = sign(signed) if assertion is None else assertion
+    return {k: v for k, v in headers.items() if v}
+
+
+async def test_an_on_behalf_forward_is_verified_under_the_published_vector() -> None:
+    headers = on_behalf_headers()
+    handler = on_behalf_verifier()
+    result = await verify(handler, request(headers, signature=envelope(headers=headers)))
+    assert result.outcome == "authenticated", handler.reasons
+    principal = result.principal
+    assert (principal.id, principal.name, principal.identity_provider) == ("u", "n", "aad")
+    assert principal.actor is not None
+    assert (principal.actor.id, principal.actor.name, principal.actor.roles) == (
+        "support-person-id",
+        "support@example.com",
+        ("support",),
+    )
+
+
+async def test_an_actor_or_assertion_changed_after_signing_is_rejected() -> None:
+    from .test_on_behalf import client_principal
+
+    headers = on_behalf_headers()
+    signature = envelope(headers=headers)
+    for name, value in (
+        ("x-cratis-on-behalf-actor", client_principal("someone-else", "x")),
+        ("x-cratis-on-behalf-assertion", on_behalf_headers()["x-cratis-on-behalf-assertion"]),
+    ):
+        handler = on_behalf_verifier()
+        result = await verify(handler, request({**headers, name: value}, signature=signature))
+        assert result.outcome == "failed"
+        assert handler.reasons == ["forwarded-identity-rejected"]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param(lambda: on_behalf_headers(assertion="a.b.c"), id="an invalid assertion"),
+        pytest.param(lambda: on_behalf_headers(assertion=""), id="no assertion"),
+        pytest.param(lambda: on_behalf_headers(sub="someone"), id="an assertion for another user"),
+        pytest.param(lambda: on_behalf_headers(htu="/base/a/b"), id="an assertion for another target"),
+        pytest.param(
+            lambda: {k: v for k, v in on_behalf_headers().items() if k != "x-cratis-on-behalf-actor"}, id="no actor"
+        ),
+        pytest.param(lambda: {**on_behalf_headers(), "x-cratis-on-behalf-other": "x"}, id="another on-behalf header"),
+        pytest.param(
+            lambda: {**on_behalf_headers(), "x-cratis-on-behalf-actor": base64.b64encode(b'{"userId":"x"}').decode()},
+            id="an actor that is not a well-formed principal",
+        ),
+    ],
+)
+async def test_a_valid_envelope_with_an_invalid_or_missing_actor_or_assertion_is_rejected(headers: Any) -> None:
+    sent = headers()
+    handler = on_behalf_verifier()
+    assert (await verify(handler, request(sent, signature=envelope(headers=sent)))).outcome == "failed"
+    assert handler.reasons == ["forwarded-identity-invalid-actor"]
+
+
+async def test_an_on_behalf_forward_without_on_behalf_forwarding_is_rejected() -> None:
+    headers = on_behalf_headers()
     handler = verifier()
     assert (await verify(handler, request(headers, signature=envelope(headers=headers)))).outcome == "failed"
     assert handler.reasons == ["forwarded-identity-invalid-actor"]
+
+
+def test_a_proven_on_behalf_session_runs_in_the_rehearsal_the_proof_carries() -> None:
+    from .test_on_behalf import OPTIONS as ON_BEHALF
+
+    arc = behind_authproxy()
+    arc.options.on_behalf_of = ON_BEHALF
+    now = int(time.time())
+    with TestClient(arc.asgi()) as client:
+        for rehearsal in ("Staging", None):
+            covered = on_behalf_headers(nbf=now, exp=now + 60, htu=CALL)
+            if rehearsal is not None:
+                covered["x-cratis-rehearsal"] = rehearsal
+            response = client.post(CALL, json={}, headers=signed("v3", **covered))
+            assert response.status_code == 200, response.text
+            assert response.json()["response"]["rehearsal"] == rehearsal
+        # The session cannot add a rehearsal the proof does not carry.
+        covered = on_behalf_headers(nbf=now, exp=now + 60, htu=CALL)
+        unproven = client.post(CALL, json={}, headers={**signed("v1", **covered), "x-cratis-rehearsal": "Staging"})
+        assert (unproven.status_code, unproven.json()) == (403, {"refusal": "not-proven"})
 
 
 async def test_the_subject_may_be_rfc_8187_encoded() -> None:
