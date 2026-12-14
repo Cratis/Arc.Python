@@ -1,0 +1,103 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+import pytest
+from cratis_arc import Arc, ArcOptions, Role, RoleDeclaration, roles
+from cratis_arc.authorization_manifest import authorization_manifest
+from cratis_arc.role import declaration_of, role_name
+from starlette.testclient import TestClient
+
+from .fixtures.workspace.roles import Maintainer, Reader
+
+
+def arc() -> Arc:
+    return Arc("Workspace", packages=["tests.fixtures.workspace"], options=ArcOptions(environment="Development"))
+
+
+def test_a_role_is_named_after_its_type_unless_it_pins_a_name() -> None:
+    assert role_name(Reader) == "Reader"
+    assert role_name(Maintainer) == "workspace-maintainer"
+    assert role_name("Auditor") == "Auditor"
+
+
+def test_a_role_type_declares_what_it_says() -> None:
+    assert declaration_of(Maintainer) == RoleDeclaration(
+        "workspace-maintainer",
+        "Runs the workspace.",
+        ("Reader", "cratis-identity:access-administrator"),
+        True,
+    )
+
+
+def test_roles_accepts_types_and_names_alike() -> None:
+    @roles(Reader, "Auditor")
+    class Target:
+        pass
+
+    assert Target.__arc_authorization__.roles == ("Reader", "Auditor")
+
+
+def test_the_manifest_holds_declared_and_referenced_roles_in_order() -> None:
+    manifest = authorization_manifest(arc())
+
+    assert [r["name"] for r in manifest["roles"]] == ["Auditor", "Reader", "workspace-maintainer"]
+    maintainer = manifest["roles"][2]
+    assert maintainer == {
+        "name": "workspace-maintainer",
+        "description": "Runs the workspace.",
+        "carries": ["Reader", "cratis-identity:access-administrator"],
+        "operatorOnly": True,
+    }
+    assert manifest["roles"][0]["description"] == ""
+
+
+def test_the_manifest_holds_what_every_operation_requires() -> None:
+    manifest = authorization_manifest(arc())
+
+    rename = next(o for o in manifest["operations"] if o["name"].endswith("RenameWorkspace"))
+    assert rename["kind"] == "Command"
+    assert rename["roles"] == ["Reader", "workspace-maintainer"]
+    assert rename["allowsAnonymous"] is False
+
+
+def test_a_role_declared_without_a_type_is_in_the_manifest() -> None:
+    application = arc().declare_role("Support", "Helps customers", carries=[Reader], operator_only=True)
+
+    manifest = authorization_manifest(application)
+
+    support = next(r for r in manifest["roles"] if r["name"] == "Support")
+    assert support["carries"] == ["Reader"]
+    assert support["operatorOnly"] is True
+
+
+def test_a_role_declared_twice_with_different_content_is_refused() -> None:
+    application = arc().declare_role("Reader", "Says something else")
+
+    with pytest.raises(ValueError, match="declared more than once"):
+        authorization_manifest(application)
+
+
+def test_a_role_cannot_carry_itself() -> None:
+    application = arc().declare_role("Loop", carries=["Loop"])
+
+    with pytest.raises(ValueError, match="carries itself"):
+        authorization_manifest(application)
+
+
+def test_the_manifest_is_served_at_the_discovery_route() -> None:
+    client = TestClient(arc().asgi())
+
+    response = client.get("/.cratis/authorization")
+
+    assert response.status_code == 200
+    assert [r["name"] for r in response.json()["roles"]] == ["Auditor", "Reader", "workspace-maintainer"]
+
+
+class _NotAPackageRole(Role):
+    """Declared outside the packages of the application."""
+
+
+def test_a_role_outside_the_packages_of_the_application_is_not_in_its_manifest() -> None:
+    names = [r["name"] for r in authorization_manifest(arc())["roles"]]
+
+    assert "_NotAPackageRole" not in names

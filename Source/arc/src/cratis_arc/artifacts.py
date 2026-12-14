@@ -39,6 +39,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar, overload
 
+from .role import Role, role_name
+
 __all__ = [
     "AuthorizationOptions",
     "CommandOptions",
@@ -356,9 +358,13 @@ def observable_query(
     return decorate(function) if function is not None else decorate
 
 
-def roles(*names: str) -> Callable[[F], F]:
-    """Require one of ``names`` to run a command, a read model's queries or one query."""
-    return lambda target: _set_authorization(target, AuthorizationOptions(roles=names))  # type: ignore[no-any-return]
+def roles(*names: str | type[Role]) -> Callable[[F], F]:
+    """Require one of ``names`` to run a command, a read model's queries or one query.
+
+    A role is its name, or a :class:`~cratis_arc.Role` type: ``@roles(Maintainer)``.
+    """
+    resolved = tuple(role_name(name) for name in names)
+    return lambda target: _set_authorization(target, AuthorizationOptions(roles=resolved))  # type: ignore[no-any-return]
 
 
 def allow_anonymous(target: F) -> F:

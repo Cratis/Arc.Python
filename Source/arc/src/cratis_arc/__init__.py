@@ -39,6 +39,7 @@ from .results import (
     Sorting,
     ValidationResult,
 )
+from .role import Role, RoleDeclaration
 from .services import Services, UnresolvedDependencyError
 from .tenancy import TenancyOptions, TenantRequest
 from .validation import validator
@@ -101,6 +102,8 @@ __all__ = [
     "query",
     "read_model",
     "register_handled_type",
+    "Role",
+    "RoleDeclaration",
     "roles",
     "validator",
 ]
