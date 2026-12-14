@@ -372,6 +372,35 @@ class Catalog(BaseModel): ...
 
 A denial answers `403` with `isAuthorized: false`; `authorizationFailureReason` says `The caller is not authenticated`, `The caller does not have a required role`, or the policy's reason.
 
+### Declare roles as types
+
+A role can be a type. Derive from `Role`: the class name is the name of the role, and its docstring is the description. This is how availability names audiences, and it keeps the role, what it carries and where it is required together, so a typo is an import error and not a role nobody holds:
+
+```python
+from cratis_arc import Role, command, roles
+
+
+class Reader(Role):
+    """Reads the workspace."""
+
+
+class Maintainer(Role):
+    """Runs the workspace."""
+
+    name = "workspace-maintainer"  # pin the name when the role already exists as a claim
+    carries = (Reader, "cratis-identity:access-administrator")
+    operator_only = True
+
+
+@command
+@roles(Maintainer, Reader)
+class RenameWorkspace(BaseModel): ...
+```
+
+`@roles` and `roles=[...]` take role types and names alike, so nothing existing changes. A role without a type is declared with `arc.declare_role("Support", "Helps customers", carries=[Reader], operator_only=True)`. Declaring a role twice with different content is refused.
+
+`GET /.cratis/authorization` answers the declared roles, ordered by name, and what every command and query requires, as Arc on .NET does. A role that an operation names without a declaration is in it with an empty description. Declaring a role grants it to nobody and changes no check.
+
 ### Policies
 
 A policy is a function, sync or async, that asks for what it needs like a handler does, and returns:

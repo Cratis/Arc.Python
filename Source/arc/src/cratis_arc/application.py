@@ -54,6 +54,7 @@ from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind
 from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
 from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
 from .responses import ResponseValueHandler
+from .role import Role, RoleDeclaration, role_name
 from .services import Services
 from .tenancy import TenancyOptions
 
@@ -193,6 +194,7 @@ class Arc:
         self.authentication_handlers: list[AuthenticationHandler] = []
         self.claims_transformations: list[ClaimsTransformation] = []
         self.roles_providers: list[RolesProvider] = []
+        self.declared_roles: list[RoleDeclaration] = []
         self.authorization = AuthorizationSettings(
             require_authentication_by_default=self.options.require_authentication_by_default
         )
@@ -262,6 +264,24 @@ class Arc:
 
     def add_availability_gate(self, gate: AvailabilityGate) -> Arc:
         self.availability_gates.append(gate)
+        return self
+
+    def declare_role(
+        self,
+        name: str | type[Role],
+        description: str = "",
+        *,
+        carries: Sequence[str | type[Role]] = (),
+        operator_only: bool = False,
+    ) -> Arc:
+        """Declare a role the application uses, for the authorization manifest, without a :class:`Role` type.
+
+        Declaring a role grants it to nobody and changes no check. Declaring it again with different content is refused
+        when the manifest is built.
+        """
+        self.declared_roles.append(
+            RoleDeclaration(role_name(name), description, tuple(role_name(c) for c in carries), operator_only)
+        )
         return self
 
     def authorize_namespace(

@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket
 
+from ..authorization_manifest import authorization_manifest
 from ..context import ArcContext, QueryContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
@@ -302,6 +303,7 @@ class ArcHost:
             "/.cratis/queries": lambda: queries_catalog(self.arc),
             "/.cratis/identity-details/schema": lambda: identity_details_schema(self.arc),
             "/.cratis/structure": lambda: application_structure(self.arc),
+            "/.cratis/authorization": lambda: authorization_manifest(self.arc),
         }
         per_user: dict[str, Callable[[ArcContext], Awaitable[Any]]] = {
             "/.cratis/users": self.users,

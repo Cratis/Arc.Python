@@ -12,6 +12,7 @@ An Arc for Python application describes itself under `/.cratis`: its commands an
 | `GET /.cratis/commands` | Every command: name, namespace, route, type, documentation summary and the JSON schema of its payload |
 | `GET /.cratis/queries` | Every query: name, namespace, route, type, full name, documentation summary and the JSON schema of its arguments |
 | `GET /.cratis/structure` | Modules, features and slices, with the commands and read models of each slice |
+| `GET /.cratis/authorization` | The declared roles and the roles, policies and scopes of every command and query, see [declare roles as types](authorization-and-identity.md#declare-roles-as-types) |
 | `GET /.cratis/identity-details/schema` | The JSON schema of the identity details, or `{}` |
 | `GET /.cratis/users` | The [development users](authorization-and-identity.md#development-users-and-tenants) |
 | `GET /.cratis/tenants` | The development tenants |
