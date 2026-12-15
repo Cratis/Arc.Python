@@ -41,6 +41,9 @@ from cratis_chronicle import (
     ConstraintViolation,
     EventContext,
     EventSequenceNumber,
+    ScheduledEvent,
+    ScheduleResult,
+    ScheduleStatus,
 )
 from cratis_chronicle.branches import (
     MAIN_ORIGIN,
@@ -91,6 +94,8 @@ class FakeEventLog:
     def __init__(self, store: FakeEventStore) -> None:
         self._store = store
         self.events: list[AppendedEvent] = []
+        self.schedules: dict[str, ScheduledEvent] = {}
+        """The pending schedules by key: what a command asked Chronicle to append when it is due."""
 
     def _violations(self, source: str, events: Sequence[object]) -> list[ConstraintViolation]:
         violations = []
@@ -191,6 +196,42 @@ class FakeEventLog:
             return AppendManyResult(current_correlation_id(), (), tuple(constraints), tuple(concurrency), errors)
         correlation_id, numbers = self._record(source, events)
         return AppendManyResult(correlation_id, tuple(numbers))
+
+    async def append_many_with_schedules(
+        self,
+        event_source_id: Any,
+        events: Sequence[object],
+        schedules: Sequence[ScheduledEvent],
+        *,
+        concurrency_scope: ConcurrencyScope | None = None,
+        **_: Any,
+    ) -> AppendManyResult:
+        """Append events and record schedules together: all of it, or none when anything is refused.
+
+        The schedules are recorded in :attr:`schedules`, keyed, and a key recorded again replaces the earlier one. They
+        are not delivered, because the fake has no clock. A blank key, or a key twice, refuses the whole append.
+        """
+        keys = [schedule.key for schedule in schedules]
+        refused = [
+            "SchedulesRefused",
+            *(
+                f"Scheduled append '{schedule.key}': the key is empty"
+                for schedule in schedules
+                if not schedule.key.strip()
+            ),
+        ]
+        if not events or any(not schedule.key.strip() for schedule in schedules) or len(set(keys)) != len(keys):
+            return AppendManyResult(current_correlation_id(), (), (), (), tuple(refused))
+        result = await self.append_many(event_source_id, events, concurrency_scope=concurrency_scope)
+        if not result.is_success:
+            return result
+        for schedule in schedules:
+            self.schedules[schedule.key] = schedule
+        return AppendManyResult(
+            result.correlation_id,
+            result.sequence_numbers,
+            schedules=tuple(ScheduleResult(ScheduleStatus.SCHEDULED, 1) for _ in schedules),
+        )
 
     async def get_for_event_source_id(self, event_source_id: Any, **_: Any) -> list[AppendedEvent]:
         """The events of an event source, in order."""

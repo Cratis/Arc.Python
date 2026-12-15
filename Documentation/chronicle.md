@@ -75,6 +75,38 @@ events for one event source are appended atomically in one call; events for diff
 so an earlier group stays appended when a later one is refused. Events are never part of the response, in the
 HTTP result or in generated proxies.
 
+### Schedule an event with the events
+
+A command that records a fact and the moment it ends makes two changes that belong together: the event, and the schedule of the
+event that ends it. Return both, with `Schedule` for the event to append later, and Arc sends them in one append that Chronicle
+commits in one transaction. A refused event never leaves a schedule behind, and a crash never leaves a fact that never ends:
+
+```python
+from cratis_arc_chronicle import Schedule
+
+
+@command
+class GrantTrial(BaseModel):
+    vessel_id: VesselId = Field(json_schema_extra={"key": True})
+    days: int
+
+    def handle(self) -> list[object]:
+        ends_at = datetime.now(UTC) + timedelta(days=self.days)
+        return [
+            TrialGranted(days=self.days),
+            # The same key replaces the pending end when a trial is granted again.
+            Schedule(f"trial:{self.vessel_id.value}", ends_at, TrialExpired(ends_at=ends_at.isoformat())),
+        ]
+```
+
+The key names the schedule and is unique in the event sequence. The scheduled event is appended for the command's event source
+unless `Schedule(..., event_source_id=...)` names another, and it is frozen when the command runs, so it carries what it needs;
+event types with personal or protected data are refused. Everything the append refuses refuses the schedules too, and everything
+a schedule refuses refuses the command with a `schedulesRefused` validation result. A key that is being delivered at that moment is
+`schedulesDelivering`, which a client may retry. The events of a command that returns schedules must share one event source, and
+it must return at least one event: schedule on its own with `event_log.schedule_append`. The kernel must be Chronicle 19.245.0 or
+later. `FakeEventStores` records the schedules in `event_log.schedules`, keyed, without delivering them.
+
 | Chronicle says | Validation result |
 | --- | --- |
 | A constraint is violated | reason `constraintViolation`, `reasonDetail` the constraint name, the member when the kernel names the property |
