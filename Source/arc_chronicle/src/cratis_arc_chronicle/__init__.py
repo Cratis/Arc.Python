@@ -13,7 +13,14 @@ from importlib.metadata import PackageNotFoundError, version
 
 from cratis_arc.responses import register_handled_type
 
-from .appending import COMMAND_CAUSATION, EventsResponseHandler, ForEventSource, event_source_id_for, is_appendable
+from .appending import (
+    COMMAND_CAUSATION,
+    EventsResponseHandler,
+    ForEventSource,
+    Schedule,
+    event_source_id_for,
+    is_appendable,
+)
 from .auditing import ChronicleAudit
 from .branches import (
     BranchCannotStartInABranch,
@@ -45,6 +52,7 @@ __all__ = [
     "EventStoreProvider",
     "EventsResponseHandler",
     "ForEventSource",
+    "Schedule",
     "ReadModelInstanceNotFoundError",
     "__version__",
     "artifacts_of",

@@ -26,8 +26,8 @@ classifiers = [
 dependencies = [
     "cratis-arc",
     # Chronicle for Python is not on PyPI; it is installed from its repository, as its documentation says. This pins
-    # the main branch with rehearsals and branches (Cratis/Chronicle.Python#85).
-    "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@78b92719874785f7d9dc01ab9d2ef5dd166381cf",
+    # the main branch with rehearsals, branches and scheduled appends committed with an append (Cratis/Chronicle.Python#87).
+    "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@e5c8ad71ae0aaac978e7235ac184c4efe5be2996",
 ]
 
 [project.urls]

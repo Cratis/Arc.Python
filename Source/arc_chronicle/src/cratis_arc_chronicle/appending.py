@@ -18,6 +18,13 @@ The event source id is, in order: the field marked ``key``, the field named by `
 field named ``id`` typed as a concept, or a concept or ``UUID`` the handler returns as the command's response. Wrap
 events in :class:`ForEventSource` to append them for another event source.
 
+Return :class:`Schedule` beside the events to have Chronicle append an event when it is due. A command that records a
+fact and the moment it ends makes two changes that belong together; Arc sends them in one append that Chronicle commits
+in one transaction, so a refused event never leaves a schedule behind and a crash never leaves a fact that never ends::
+
+    def handle(self) -> list[object]:
+        return [TrialGranted(days=self.days), Schedule(f"trial:{self.id}", ends_at, TrialExpired(ends_at=...))]
+
 Consecutive events for one event source are appended in one atomic call. Constraint and concurrency refusals become
 validation results with reason ``constraintViolation`` (the constraint name in ``reasonDetail``) and
 ``concurrencyViolation``; any other failure is a ``frameworkFailure``.
@@ -30,6 +37,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from cratis_arc import CommandResult, Principal, ValidationResult
@@ -45,6 +53,8 @@ from cratis_chronicle import (
     ConstraintViolation,
     EventSequenceNumber,
     Identity,
+    ScheduledAppendsNotSupportedError,
+    ScheduledEvent,
     causation,
     correlation,
     identity,
@@ -60,6 +70,7 @@ __all__ = [
     "COMMAND_CAUSATION",
     "EventsResponseHandler",
     "ForEventSource",
+    "Schedule",
     "event_source_id_for",
     "is_appendable",
     "to_validation_results",
@@ -100,9 +111,38 @@ class ForEventSource:
         return f"ForEventSource({self.event_source_id!r}, {', '.join(map(repr, self.events))})"
 
 
+class Schedule:
+    """An event a command handler returns for Chronicle to append when it is due, beside the events to append now.
+
+    >>> Schedule("trial:vessel-1", ends_at, TrialExpired(ends_at=ends_at.isoformat()))  # doctest: +SKIP
+
+    ``key`` names the schedule and is unique in the event sequence: a pending schedule of the same key is replaced, so
+    granting again replaces the pending end. The event is frozen when the command runs, so it carries what it needs, and
+    event types with personal or protected data are refused. It is scheduled for the command's event source unless
+    ``event_source_id`` names another.
+    """
+
+    __slots__ = ("due", "event", "event_source_id", "key")
+
+    def __init__(self, key: str, due: datetime, event: object, *, event_source_id: Any = None) -> None:
+        if not key or not key.strip():
+            raise ValueError("A schedule needs a key")
+        if not is_event_type(type(event)):
+            raise TypeError(f"Not an event type: {type(event).__qualname__}. Decorate it with @event_type")
+        self.key = key
+        self.due = due
+        self.event = event
+        self.event_source_id = event_source_id
+
+    def __repr__(self) -> str:
+        return f"Schedule({self.key!r}, {self.due!r}, {self.event!r})"
+
+
 def is_appendable(annotation: Any) -> bool:
     """Whether instances of ``annotation`` are appended rather than returned as the response."""
-    return isinstance(annotation, type) and (is_event_type(annotation) or issubclass(annotation, ForEventSource))
+    return isinstance(annotation, type) and (
+        is_event_type(annotation) or issubclass(annotation, (ForEventSource, Schedule))
+    )
 
 
 def _key_text(value: Any) -> str | None:
@@ -188,6 +228,27 @@ def _failure(message: str) -> CommandResult:
 Group = tuple[str, list[object], ConcurrencyScope | None]
 
 
+def _schedule_failure(errors: Sequence[str]) -> CommandResult | None:
+    """The refusal of the schedules of an append, or ``None`` when Chronicle did not refuse them."""
+    if "SchedulesDelivering" in errors:
+        return CommandResult(
+            validation_results=[
+                ValidationResult.error(
+                    "A schedule of this command is being delivered right now. Try again in a moment.",
+                    reason="schedulesDelivering",
+                )
+            ]
+        )
+    if "SchedulesRefused" in errors:
+        reasons = " ".join(e for e in errors if e != "SchedulesRefused")
+        return CommandResult(
+            validation_results=[
+                ValidationResult.error(f"A schedule of this command was refused: {reasons}", reason="schedulesRefused")
+            ]
+        )
+    return None
+
+
 def _groups(values: Sequence[Any], default_source: Callable[[], str | None]) -> list[Group] | None:
     """Consecutive events for one event source, in order; ``None`` when an event has no event source."""
     groups: list[Group] = []
@@ -216,7 +277,12 @@ class EventsResponseHandler:
 
     async def handle(self, context: CommandContext, values: list[Any]) -> CommandResult | None:
         command, descriptor = context.command, context.descriptor
-        groups = _groups(values, lambda: event_source_id_for(command, descriptor, context.response))
+        schedules = [value for value in values if isinstance(value, Schedule)]
+        values = [value for value in values if not isinstance(value, Schedule)]
+        default_source = lambda: event_source_id_for(command, descriptor, context.response)  # noqa: E731
+        if schedules:
+            return await self._handle_with_schedules(context, values, schedules, default_source)
+        groups = _groups(values, default_source)
         if groups is None:
             return _failure(
                 f"'{descriptor.name}' returned an event, but declares no key field and gave no event source id. "
@@ -258,6 +324,72 @@ class EventsResponseHandler:
             return _failure("The events could not be recorded")
         return None
 
+    async def _handle_with_schedules(
+        self,
+        context: CommandContext,
+        values: list[Any],
+        schedules: list[Schedule],
+        default_source: Callable[[], str | None],
+    ) -> CommandResult | None:
+        """Append the events and the schedules in one atomic call, or nothing."""
+        descriptor = context.descriptor
+        groups = _groups(values, default_source)
+        if not groups:
+            return _failure(
+                f"'{descriptor.name}' returned a schedule without an event to append with it. "
+                "Return the event beside the schedule, or schedule on its own with the event log."
+            )
+        sources = {source for source, _, _ in groups}
+        if len(sources) != 1:
+            return _failure(
+                f"'{descriptor.name}' returned events for more than one event source with a schedule. "
+                "The events and the schedules of one append commit together, so they share one event source."
+            )
+        source = groups[0][0]
+        events = [event for _, group_events, _ in groups for event in group_events]
+        concurrency_scope = next((scope for _, _, scope in groups if scope is not None), None)
+        scheduled: list[ScheduledEvent] = []
+        for schedule in schedules:
+            target = _key_text(schedule.event_source_id) if schedule.event_source_id is not None else source
+            scheduled.append(ScheduledEvent(schedule.key, schedule.due, str(target), schedule.event))
+        context.values[:] = [event for value in context.values for event in _unwrapped(value)]
+        try:
+            store = await self._chronicle.event_store_for(context.context)
+            with ExitStack() as scope:
+                scope.enter_context(correlation(context.context.correlation_id))
+                scope.enter_context(
+                    causation(
+                        COMMAND_CAUSATION,
+                        {"commandType": descriptor.name, "commandTypeFullName": descriptor.full_name},
+                    )
+                )
+                caller = _identity_of(context.context.principal)
+                if caller is not None:
+                    scope.enter_context(identity(caller))
+                result = await store.event_log.append_many_with_schedules(
+                    source, events, scheduled, concurrency_scope=concurrency_scope
+                )
+            if not result.is_success:
+                return _schedule_failure(result.errors) or CommandResult(
+                    validation_results=to_validation_results(result)
+                )
+        except ScheduledAppendsNotSupportedError as error:
+            logger.warning("The Chronicle kernel cannot commit schedules with an append: %s", error)
+            return _failure("The Chronicle kernel cannot commit schedules with events; it needs 19.245.0 or later")
+        except UnresolvedDependencyError as error:
+            logger.warning("Chronicle is unavailable: %s", error)
+            return CommandResult(
+                validation_results=[
+                    ValidationResult.error("Chronicle is not available", reason="dependencyUnavailable")
+                ]
+            )
+        except Exception as error:  # noqa: BLE001 - reported to the caller as a framework failure
+            logger.exception("Arc could not append events to Chronicle", exc_info=error)
+            return _failure("The events could not be recorded")
+        return None
+
 
 def _unwrapped(value: Any) -> tuple[object, ...]:
+    if isinstance(value, Schedule):
+        return ()
     return value.events if isinstance(value, ForEventSource) else (value,)

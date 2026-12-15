@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from cratis_arc import Result, ValidationResult, command, concept, query, read_model
 from cratis_arc.rehearsals import current_rehearsal
-from cratis_arc_chronicle import ForEventSource
+from cratis_arc_chronicle import ForEventSource, Schedule
 from cratis_chronicle import (
     ConcurrencyScope,
     ConstraintBuilder,
@@ -54,6 +55,12 @@ class BookShelved:
 @event_type
 @dataclass
 class ShelfFilled:
+    book: str
+
+
+@event_type
+@dataclass
+class LoanEnded:
     book: str
 
 
@@ -190,3 +197,30 @@ class BookHistory(BaseModel):
     async def history_of(book_id: str, event_log: EventSequence) -> list[BookHistory]:
         events = await event_log.get_for_event_source_id(book_id)
         return [BookHistory(event_type=e.context.event_type.id) for e in events]
+
+
+@command
+class LendBook(BaseModel):
+    """Records a loan and schedules its end in the same append."""
+
+    book_id: BookId = Field(json_schema_extra={"key": True})
+    borrower: str
+    due: datetime
+    other_book: str | None = None
+
+    def handle(self) -> list[object]:
+        return [
+            BookBorrowed(borrower=self.borrower),
+            Schedule(f"loan:{self.book_id.value}", self.due, LoanEnded(book=str(self.book_id.value))),
+        ]
+
+
+@command
+class LendNothing(BaseModel):
+    """Returns a schedule without an event to append with it."""
+
+    book_id: BookId = Field(json_schema_extra={"key": True})
+    due: datetime
+
+    def handle(self) -> list[object]:
+        return [Schedule("loan", self.due, LoanEnded(book="x"))]
