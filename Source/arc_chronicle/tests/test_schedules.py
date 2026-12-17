@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from chronicle_library.books import BookBorrowed, BookId, LendBook, LendNothing, LoanEnded
+from chronicle_library.books import BookAdded, BookBorrowed, BookId, LendBook, LendNothing, LoanEnded, RenewLoan
 from cratis_arc import Arc, ArcOptions
 from cratis_arc.testing import user
 from cratis_arc_chronicle import Chronicle, Schedule
@@ -47,6 +47,36 @@ async def test_records_the_event_and_the_schedule_together(scenario: CommandScen
     assert scheduled.due == _DUE
     assert scheduled.event == LoanEnded(book=str(book_id.value))
     assert scheduled.event_source_id == str(book_id.value)
+
+
+async def test_an_append_with_a_schedule_uses_the_shared_concurrency_scope(scenario: CommandScenario) -> None:
+    book_id = book()
+    scenario.given(book_id, BookAdded(title="Dune", isbn="1"), BookBorrowed(borrower="bea"))
+    renewal = RenewLoan(book_id=book_id, borrower="ada", due=_DUE, end_tail=1, borrow_tail=1)
+
+    result = await scenario.execute(renewal)
+
+    assert result.is_success, result.to_wire()
+    scenario.should_have_appended(LoanEnded(book=str(book_id.value)), event_source_id=book_id)
+    scenario.should_have_appended(BookBorrowed(borrower="ada"), event_source_id=book_id)
+    assert f"loan:{book_id.value}" in scenario.store.event_log.schedules
+
+    await scenario.execute(renewal)
+
+    scenario.should_have_concurrency_violation()
+    scenario.should_not_have_appended()
+
+
+async def test_an_append_with_a_schedule_refuses_distinct_concurrency_scopes(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    result = await scenario.execute(RenewLoan(book_id=book(), borrower="ada", due=_DUE, end_tail=1, borrow_tail=2))
+
+    assert not result.is_success
+    assert [r.reason for r in result.validation_results] == ["frameworkFailure"]
+    assert stores.calls == []
+    scenario.should_not_have_appended()
+    assert scenario.store.event_log.schedules == {}
 
 
 async def test_the_schedule_is_not_reported_as_an_event_the_command_appended(scenario: CommandScenario) -> None:
