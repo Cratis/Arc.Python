@@ -343,7 +343,7 @@ Chronicle records what a rehearsal or branch removed with its event store data, 
 | Branch of production | `branch-tombstones~{branch}` in `{database}+es+{namespace}` |
 | Branch of a rehearsal | `branch-tombstones~{branch}` in the rehearsal's database |
 
-`{database}` is the `database` of the MongoDB integration, `{namespace}` the tenant (`Default` for the default tenant), `{rehearsal}` the rehearsal's lowercased name and `{branch}` the branch's suffix. Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere.
+`{database}` is the `database` of the MongoDB integration, `{namespace}` the tenant (`Default` for the default tenant), `{rehearsal}` the rehearsal's lowercased name and `{branch}` the branch's suffix. Pass `tombstones=` to `MongoDB` when your Chronicle keeps them elsewhere; the locator receives a `TombstoneLayer`, both the layer's suffix as a string (the lowercased rehearsal name for a rehearsal alone) and a `ReadModelOverlayLayer`.
 
 ### Branches
 

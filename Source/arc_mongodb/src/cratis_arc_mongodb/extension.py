@@ -69,8 +69,9 @@ class MongoDB:
         poll_interval: Seconds between re-runs of observable queries when the server has no change streams. ``None``
             (default) fails such queries with :class:`~cratis_arc_mongodb.ChangeStreamsNotSupported` instead.
         tombstones: ``(tenant, layer, mongodb) -> TombstoneLocation | None``: where the read models a layer of a
-            read-model overlay (a rehearsal or a branch, :class:`~cratis_arc.rehearsals.ReadModelOverlayLayer`)
-            removed are recorded. Defaults to where Chronicle keeps them (:func:`chronicle_tombstones`).
+            read-model overlay removed are recorded. The layer is a :class:`~cratis_arc_mongodb.overlay.TombstoneLayer`,
+            both the layer's suffix as text and the :class:`~cratis_arc.rehearsals.ReadModelOverlayLayer`.
+            Defaults to where Chronicle keeps them (:func:`chronicle_tombstones`).
         client_options: Further keyword arguments for ``pymongo.AsyncMongoClient``.
     """
 

@@ -166,7 +166,7 @@ from cratis_arc.rehearsals import ReadModelOverlay
 simulated = mongodb.collection(Price, overlay=ReadModelOverlay.for_branch("simulation-42", None, fork_point=1200))
 ```
 
-An observation keeps the overlay of the work that started it. Pass `tombstones=` to `MongoDB` when your Chronicle keeps what a rehearsal or branch removed elsewhere: it is called with the tenant and the `ReadModelOverlayLayer` and returns a `TombstoneLocation`.
+An observation keeps the overlay of the work that started it. Pass `tombstones=` to `MongoDB` when your Chronicle keeps what a rehearsal or branch removed elsewhere: the locator receives the tenant and a `TombstoneLayer` and returns a `TombstoneLocation`. A `TombstoneLayer` is a string with the layer's suffix (the lowercased rehearsal name for a rehearsal alone) and is also a `ReadModelOverlayLayer`.
 
 ## Place tenants on their own servers
 

@@ -12,6 +12,8 @@ changed, created or removed, and Chronicle records what it removed, its *tombsto
 * a branch of production: ``branch-tombstones~{branch}`` in ``{database}+es+{namespace}``;
 * a branch of a rehearsal: ``branch-tombstones~{branch}`` in the rehearsal's database.
 
+A tombstone locator receives a :class:`TombstoneLayer`, both the layer's suffix as text and the overlay layer itself.
+
 A read through a :class:`~cratis_arc.rehearsals.ReadModelOverlay` runs as one aggregation on production's
 collection, as Arc on .NET does: production's documents less those any layer removed (for a branch of production
 only those production last changed at or before the fork point), unioned with each layer's (``$unionWith``) less what
@@ -48,6 +50,7 @@ __all__ = [
     "TOMBSTONES_COLLECTION",
     "ReadModelOverlay",
     "ReadModelOverlayLayer",
+    "TombstoneLayer",
     "TombstoneLocation",
     "TombstoneLocator",
     "chronicle_tombstones",
@@ -75,9 +78,28 @@ class TombstoneLocation:
     collection: str = TOMBSTONES_COLLECTION
 
 
-TombstoneLocator = Callable[[str | None, ReadModelOverlayLayer, "MongoDB"], TombstoneLocation | None]
+class TombstoneLayer(str, ReadModelOverlayLayer):
+    """The overlay layer as a locator receives it: its suffix as text and the ``ReadModelOverlayLayer``.
+
+    For a rehearsal alone, the text is its lowercased name, as locators received before branches.
+    """
+
+    def __new__(cls, rehearsal: str | None = None, branch: str | None = None) -> TombstoneLayer:
+        return super().__new__(cls, ReadModelOverlayLayer(rehearsal, branch).suffix)
+
+    def __init__(self, rehearsal: str | None = None, branch: str | None = None) -> None:
+        ReadModelOverlayLayer.__init__(self, rehearsal, branch)
+
+    @classmethod
+    def of(cls, layer: ReadModelOverlayLayer) -> TombstoneLayer:
+        """Adapt an overlay layer for a tombstone locator."""
+        return layer if isinstance(layer, cls) else cls(layer.rehearsal, layer.branch)
+
+
+TombstoneLocator = Callable[[str | None, TombstoneLayer, "MongoDB"], TombstoneLocation | None]
 """``(tenant, layer, mongodb) -> location``: where the tombstones of an overlay layer are for ``tenant`` (``None`` for
-the default tenant), or ``None`` when nothing is hidden."""
+the default tenant), or ``None`` when nothing is hidden. A :class:`TombstoneLayer` works as text for pre-v1.5
+rehearsal-name callbacks and as a ``ReadModelOverlayLayer`` for callbacks that also handle branches."""
 
 
 def chronicle_tombstones(tenant: str | None, layer: ReadModelOverlayLayer | str, mongodb: MongoDB) -> TombstoneLocation:
@@ -86,9 +108,10 @@ def chronicle_tombstones(tenant: str | None, layer: ReadModelOverlayLayer | str,
     rehearsal and a branch of a rehearsal.
 
     ``{database}`` is the database of the default tenant, the name of the event store, and ``{namespace}`` is the
-    tenant, ``Default`` for the default tenant. ``layer`` may be the lowercased name of a rehearsal.
+    tenant, ``Default`` for the default tenant. ``layer`` may be the lowercased name of a rehearsal; a
+    :class:`TombstoneLayer` is used as is.
     """
-    if isinstance(layer, str):
+    if not isinstance(layer, ReadModelOverlayLayer):
         layer = ReadModelOverlayLayer(rehearsal=layer)
     namespace = DEFAULT_NAMESPACE if is_default_tenant(tenant) else str(tenant)
     return TombstoneLocation(
