@@ -266,6 +266,22 @@ def _groups(values: Sequence[Any], default_source: Callable[[], str | None]) -> 
     return groups
 
 
+def _scheduled_append_refusal(
+    command_name: str, sources: set[str], concurrency_scopes: set[ConcurrencyScope]
+) -> CommandResult | None:
+    if len(sources) != 1:
+        return _failure(
+            f"'{command_name}' returned events for more than one event source with a schedule. "
+            "The events and the schedules of one append commit together, so they share one event source."
+        )
+    if len(concurrency_scopes) > 1:
+        return _failure(
+            f"'{command_name}' returned events with distinct concurrency scopes alongside a schedule. "
+            "An atomic append with schedules accepts only one concurrency scope."
+        )
+    return None
+
+
 class EventsResponseHandler:
     """The response value handler that appends returned events to the event log of the tenant's namespace."""
 
@@ -340,14 +356,12 @@ class EventsResponseHandler:
                 "Return the event beside the schedule, or schedule on its own with the event log."
             )
         sources = {source for source, _, _ in groups}
-        if len(sources) != 1:
-            return _failure(
-                f"'{descriptor.name}' returned events for more than one event source with a schedule. "
-                "The events and the schedules of one append commit together, so they share one event source."
-            )
+        concurrency_scopes = {scope for _, _, scope in groups if scope is not None}
+        if (refusal := _scheduled_append_refusal(descriptor.name, sources, concurrency_scopes)) is not None:
+            return refusal
+        concurrency_scope = next(iter(concurrency_scopes), None)
         source = groups[0][0]
         events = [event for _, group_events, _ in groups for event in group_events]
-        concurrency_scope = next((scope for _, _, scope in groups if scope is not None), None)
         scheduled: list[ScheduledEvent] = []
         for schedule in schedules:
             target = _key_text(schedule.event_source_id) if schedule.event_source_id is not None else source

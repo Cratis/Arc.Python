@@ -216,6 +216,25 @@ class LendBook(BaseModel):
 
 
 @command
+class RenewLoan(BaseModel):
+    book_id: BookId
+    borrower: str
+    due: datetime
+    end_tail: int
+    borrow_tail: int
+
+    def handle(self) -> list[object]:
+        ended = LoanEnded(book=str(self.book_id.value))
+        return [
+            ForEventSource(self.book_id, ended, concurrency_scope=ConcurrencyScope(self.end_tail)),
+            ForEventSource(
+                self.book_id, BookBorrowed(borrower=self.borrower), concurrency_scope=ConcurrencyScope(self.borrow_tail)
+            ),
+            Schedule(f"loan:{self.book_id.value}", self.due, ended),
+        ]
+
+
+@command
 class LendNothing(BaseModel):
     """Returns a schedule without an event to append with it."""
 
