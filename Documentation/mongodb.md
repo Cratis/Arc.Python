@@ -239,6 +239,39 @@ async def mongodb():
 The package's own integration tests are marked `mongodb` and run against `MONGODB_URL`; they are skipped when it is
 unset or nothing answers.
 
+## Keep Chronicle-backed read models read-only
+
+A read model that a Chronicle projection or reducer builds is changed by appending events. A write through its
+`Collection` bypasses the events that explain the state, and the next replay replaces it. Write only to models your
+application owns.
+
+`cratis_arc_mongodb.read_model_writes` is the check for this, rule `ARCCHR0041`. It reads your source without
+importing it, so it needs no change in how you inject or use `Collection[T]`:
+
+```bash
+python -m cratis_arc_mongodb.read_model_writes src
+```
+
+```text
+src/library/register_author.py:14:15: ARCCHR0041 'insert' writes to read model 'Author', which only its Chronicle projection or reducer may change. Append an event instead.
+```
+
+It exits with 1 when it finds a write, so a CI step or a pre-commit hook can run it as is. `--warn` reports the
+findings and exits 0. End a line with `# noqa: ARCCHR0041` to accept one.
+
+A class is Chronicle-backed when it is decorated with `read_model` from `cratis_chronicle`, or when it is the model of
+a `@projection(Model)` or `@reducer(Model)` (also `read_model=Model`) in any scanned file; scan the projections and the
+code that writes together. A write is a call of `insert`, `insert_many`, `upsert`, `replace`, `update`, `delete` or
+`delete_many` on a `Collection[Model]` parameter, annotated variable or attribute, or on `mongodb.collection(Model)`;
+and a driver write such as `insert_one` or `bulk_write` on what `get()` returns for them. Reads, and writes to models
+Chronicle does not back, are not reported.
+
+It is a guardrail on statically visible calls, not a security boundary. Models are matched by class name across the
+scanned files. It does not follow a collection passed through an untyped variable or helper, raw commands, a collection
+named at runtime, or a client you build yourself. It is a command-line check, not a type checker plugin; it does not run
+in your editor. The same rule exists for .NET
+([ARCCHR0041](https://www.cratis.io/arc/backend/csharp/chronicle/code-analysis/arcchr0041/)) and TypeScript.
+
 ## Related
 
 - [Queries](queries.md#paging-and-sorting) and [observable queries](observable-queries.md).
