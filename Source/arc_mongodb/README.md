@@ -202,6 +202,15 @@ collection changed; the query decides what to send.
 A server without change streams (not a replica set) fails observable queries with `ChangeStreamsNotSupported`. Set
 `poll_interval` to re-run them on an interval instead; a warning is logged when that happens.
 
+## Keep Chronicle-backed read models read-only
+
+A model that a Chronicle projection or reducer builds is changed by appending events, not through its collection.
+`python -m cratis_arc_mongodb.read_model_writes src` reports (rule `ARCCHR0041`) a write to such a model on a
+`Collection[T]`, exits 1 when it finds one (`--warn` exits 0) and honors `# noqa: ARCCHR0041`. It reads source without
+importing it and does not change how you use `Collection[T]`. See the
+[documentation](https://github.com/Cratis/Arc.Python/blob/main/Documentation/mongodb.md#keep-chronicle-backed-read-models-read-only)
+for what it recognizes and what it does not.
+
 ## Test
 
 `cratis_arc_mongodb.testing` has `mongodb_url()`, `is_available(url)`, `unique_database(prefix)` and
