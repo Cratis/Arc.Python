@@ -70,7 +70,9 @@ def _normalized(declaration: RoleDeclaration) -> RoleDeclaration:
     carries = tuple(sorted(set(declaration.carries)))
     if declaration.name in carries:
         raise ValueError(f"The role '{declaration.name}' carries itself.")
-    return RoleDeclaration(declaration.name, declaration.description, carries, declaration.operator_only)
+    return RoleDeclaration(
+        declaration.name, declaration.description, carries, declaration.operator_only, declaration.system_owner
+    )
 
 
 def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) -> dict[str, Any]:

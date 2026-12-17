@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from cratis_arc import Role, command, roles
+from cratis_arc import Role, SystemOwnerRole, command, roles
 from pydantic import BaseModel
 
 
@@ -19,6 +19,10 @@ class Maintainer(Role):
     name = "workspace-maintainer"
     carries = (Reader, "cratis-identity:access-administrator")
     operator_only = True
+
+
+class Staff(SystemOwnerRole):
+    """Runs the service."""
 
 
 @command

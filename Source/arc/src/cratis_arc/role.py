@@ -30,7 +30,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-__all__ = ["Role", "RoleDeclaration", "declaration_of", "registered_roles", "role_name"]
+__all__ = ["Role", "RoleDeclaration", "SystemOwnerRole", "declaration_of", "registered_roles", "role_name"]
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,7 @@ class RoleDeclaration:
     description: str = ""
     carries: tuple[str, ...] = ()
     operator_only: bool = False
+    system_owner: bool = False
 
     def as_wire(self) -> dict[str, Any]:
         return {
@@ -48,6 +49,7 @@ class RoleDeclaration:
             "description": self.description,
             "carries": list(self.carries),
             "operatorOnly": self.operator_only,
+            "systemOwner": self.system_owner,
         }
 
 
@@ -67,10 +69,22 @@ class Role:
     carries: ClassVar[tuple[type[Role] | str, ...]] = ()
     operator_only: ClassVar[bool] = False
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
+    def __init_subclass__(cls, abstract: bool = False, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if cls not in _ROLES:
+        if not abstract and cls not in _ROLES:
             _ROLES.append(cls)
+
+
+class SystemOwnerRole(Role, abstract=True):
+    """Derive from this class to declare a role for the organization that owns the solution.
+
+    Such a role, for example the staff of the company that runs a service for its customers, is surfaced and assignable
+    only in the system owner tenant, and a person who holds it there holds it in every tenant they enter. It is not
+    ``operator_only``, which says who may assign a role rather than where. Declaring it grants it to nobody::
+
+        class Support(SystemOwnerRole):
+            '''Helps customers on behalf of the system owner.'''
+    """
 
 
 def registered_roles() -> list[type[Role]]:
@@ -100,4 +114,5 @@ def declaration_of(role: type[Role]) -> RoleDeclaration:
         description=description,
         carries=tuple(role_name(c) for c in carried),
         operator_only=bool(role.__dict__.get("operator_only", False)),
+        system_owner=issubclass(role, SystemOwnerRole),
     )

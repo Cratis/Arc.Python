@@ -399,6 +399,13 @@ class RenameWorkspace(BaseModel): ...
 
 `@roles` and `roles=[...]` take role types and names alike, so nothing existing changes. A role without a type is declared with `arc.declare_role("Support", "Helps customers", carries=[Reader], operator_only=True)`. Declaring a role twice with different content is refused.
 
+A role for the organization that owns the solution, such as its support staff, is a system owner role. Derive from `SystemOwnerRole` instead of `Role`, or pass `system_owner=True` to `declare_role`. It is surfaced and assignable only in the system owner tenant, and a holder there holds it in every tenant they enter. It is not `operator_only`, which says who may assign a role rather than where. The manifest carries it as `systemOwner`.
+
+```python
+class Support(SystemOwnerRole):
+    """Helps customers on behalf of the system owner."""
+```
+
 `GET /.cratis/authorization` answers the declared roles, ordered by name, and what every command and query requires, as Arc on .NET does. A role that an operation names without a declaration is in it with an empty description. Declaring a role grants it to nobody and changes no check.
 
 ### Policies
