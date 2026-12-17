@@ -10,6 +10,7 @@ an operation names without a declaration is in it with an empty description.
 from __future__ import annotations
 
 from functools import partial
+from types import BuiltinFunctionType, FunctionType, MethodType
 from typing import TYPE_CHECKING, Any
 
 from .role import RoleDeclaration, declaration_of, registered_roles
@@ -76,10 +77,16 @@ def _normalized(declaration: RoleDeclaration) -> RoleDeclaration:
     )
 
 
+_NAMED = (FunctionType, MethodType, BuiltinFunctionType, type)
+
+
 def _policy_name(policy: Policy) -> str:
-    while isinstance(policy, partial) and not hasattr(policy, "__name__"):
-        policy = policy.func
-    return getattr(policy, "__name__", type(policy).__name__)
+    """Name a policy by its function or type, never by a value it holds (a partial's arguments, an object's fields)."""
+    target: object = policy
+    while isinstance(target, partial):
+        target = target.func
+    name = target.__name__ if isinstance(target, _NAMED) else None
+    return name if isinstance(name, str) else type(target).__name__
 
 
 def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) -> dict[str, Any]:

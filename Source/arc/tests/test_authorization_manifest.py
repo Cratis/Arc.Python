@@ -128,13 +128,22 @@ class WorkspacePolicy:
         return bool(self.secret)
 
 
+class ForwardingPolicy:
+    def __getattr__(self, name: str) -> str:
+        return _POLICY_SECRET
+
+    def __call__(self) -> bool:
+        return True
+
+
 @pytest.mark.parametrize(
     ("policy", "expected_name"),
     [
         (partial(can_rename_workspace, _POLICY_SECRET), "can_rename_workspace"),
         (WorkspacePolicy(_POLICY_SECRET), "WorkspacePolicy"),
+        (ForwardingPolicy(), "ForwardingPolicy"),
     ],
-    ids=["partial", "callable-object"],
+    ids=["partial", "callable-object", "attribute-forwarding-object"],
 )
 def test_the_manifest_names_policies_without_exposing_bound_values(
     policy: Callable[..., bool], expected_name: str
