@@ -37,7 +37,7 @@ from .codec import (
 )
 from .connections import Connection, Purpose
 from .observation import ChangeStreamObservable, DatabaseWatcher
-from .overlay import TombstoneLayer, overlay_ids, overlay_stages
+from .overlay import overlay_ids, overlay_stages
 
 if TYPE_CHECKING:
     from pymongo.asynchronous.collection import AsyncCollection
@@ -198,7 +198,7 @@ class Collection(Generic[T]):
         """The ``_id`` values each layer of ``overlay`` removed, read from Chronicle's tombstones."""
         removed: list[list[Any]] = []
         for layer in overlay.layers:
-            location = self.mongodb.tombstones(self.tenant, TombstoneLayer.of(layer), self.mongodb)
+            location = self.mongodb._locate_tombstones(self.tenant, layer)
             if location is None:
                 removed.append([])
                 continue
@@ -393,7 +393,7 @@ class Collection(Generic[T]):
         watched = [(watcher, self.name)]
         for index, layer in enumerate(overlay.layers):
             watched.append((watcher, overlay.apply(self.name, index)))
-            location = self.mongodb.tombstones(self.tenant, TombstoneLayer.of(layer), self.mongodb)
+            location = self.mongodb._locate_tombstones(self.tenant, layer)
             if location is not None:
                 tombstones = Connection(client=connection.client, database=location.database, key=connection.key)
                 watched.append((self.mongodb.watcher(tombstones), location.collection))

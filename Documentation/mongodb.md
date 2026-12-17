@@ -166,7 +166,12 @@ from cratis_arc.rehearsals import ReadModelOverlay
 simulated = mongodb.collection(Price, overlay=ReadModelOverlay.for_branch("simulation-42", None, fork_point=1200))
 ```
 
-An observation keeps the overlay of the work that started it. Pass `tombstones=` to `MongoDB` when your Chronicle keeps what a rehearsal or branch removed elsewhere: the locator receives the tenant and a `TombstoneLayer` and returns a `TombstoneLocation`. A `TombstoneLayer` is a string with the layer's suffix (the lowercased rehearsal name for a rehearsal alone) and is also a `ReadModelOverlayLayer`.
+An observation keeps the overlay of the work that started it. When your Chronicle keeps what a rehearsal or branch removed elsewhere, give `MongoDB` one locator:
+
+- `tombstones=` receives `(tenant, suffix, mongodb)`. The suffix is a plain string: the lowercased rehearsal name for a rehearsal alone, or the layer suffix for a branch.
+- `layer_tombstones=` receives `(tenant, layer, mongodb)`. The layer is the `ReadModelOverlayLayer` the read uses.
+
+Return a `TombstoneLocation`, or `None` when there are no tombstones to read. Without a locator, Arc looks in Chronicle's usual location. Move v1.5 locators that use layer fields such as `branch` or `rehearsal` to `layer_tombstones=`.
 
 ## Place tenants on their own servers
 

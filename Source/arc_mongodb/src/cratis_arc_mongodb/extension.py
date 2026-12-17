@@ -17,12 +17,12 @@ from .connections import Connection, ConnectionResolution, Connections
 from .naming import NamingPolicy, NamingPolicyName
 from .naming import naming_policy as resolve_naming_policy
 from .observation import DatabaseWatcher
-from .overlay import TombstoneLocator, chronicle_tombstones
+from .overlay import LayerTombstoneLocator, TombstoneLocation, TombstoneLocator, chronicle_tombstones
 
 if TYPE_CHECKING:
     from cratis_arc.application import Arc
     from cratis_arc.context import ArcContext
-    from cratis_arc.rehearsals.overlays import ReadModelOverlay
+    from cratis_arc.rehearsals.overlays import ReadModelOverlay, ReadModelOverlayLayer
 
 __all__ = ["DatabaseNameResolver", "MongoDB", "ServerResolver", "default_database_name"]
 
@@ -68,10 +68,11 @@ class MongoDB:
         max_pool_size: Connections per server and identity; the driver's default when ``None``.
         poll_interval: Seconds between re-runs of observable queries when the server has no change streams. ``None``
             (default) fails such queries with :class:`~cratis_arc_mongodb.ChangeStreamsNotSupported` instead.
-        tombstones: ``(tenant, layer, mongodb) -> TombstoneLocation | None``: where the read models a layer of a
-            read-model overlay removed are recorded. The layer is a :class:`~cratis_arc_mongodb.overlay.TombstoneLayer`,
-            both the layer's suffix as text and the :class:`~cratis_arc.rehearsals.ReadModelOverlayLayer`.
-            Defaults to where Chronicle keeps them (:func:`chronicle_tombstones`).
+        tombstones: ``(tenant, suffix, mongodb) -> TombstoneLocation | None``: where the layer's removals are recorded.
+            The suffix is a string, the lowercased rehearsal name for a rehearsal alone.
+        layer_tombstones: Like ``tombstones``, but receives the
+            :class:`~cratis_arc.rehearsals.ReadModelOverlayLayer` instead of its suffix. Pass at most one locator;
+            with neither, use :func:`chronicle_tombstones`.
         client_options: Further keyword arguments for ``pymongo.AsyncMongoClient``.
     """
 
@@ -89,6 +90,7 @@ class MongoDB:
         poll_interval: float | None = None,
         client_options: Mapping[str, Any] | None = None,
         tombstones: TombstoneLocator | None = None,
+        layer_tombstones: LayerTombstoneLocator | None = None,
     ) -> None:
         resolved_url = url or os.environ.get("MONGODB_URL", "")
         if not resolved_url and server_resolver is None:
@@ -107,7 +109,7 @@ class MongoDB:
         self.max_pool_size = max_pool_size
         self.poll_interval = poll_interval
         self.client_options = dict(client_options or {})
-        self.tombstones: TombstoneLocator = tombstones or chronicle_tombstones
+        self._configure_tombstones(tombstones, layer_tombstones)
         self.connections = Connections(self)
         self._watchers: dict[tuple[str, str], DatabaseWatcher] = {}
 
@@ -169,6 +171,21 @@ class MongoDB:
     ) -> Database:
         """The database of ``tenant``; with ``rehearsal`` or ``overlay``, its collections read through it."""
         return Database(self, tenant, rehearsal=rehearsal.lower() if rehearsal else None, overlay=overlay)
+
+    def _configure_tombstones(
+        self, tombstones: TombstoneLocator | None, layer_tombstones: LayerTombstoneLocator | None
+    ) -> None:
+        if tombstones is not None and layer_tombstones is not None:
+            raise ValueError("Pass only one of tombstones and layer_tombstones")
+        self.tombstones = tombstones
+        self.layer_tombstones = layer_tombstones
+
+    def _locate_tombstones(self, tenant: str | None, layer: ReadModelOverlayLayer) -> TombstoneLocation | None:
+        if self.layer_tombstones is not None:
+            return self.layer_tombstones(tenant, layer, self)
+        if self.tombstones is not None:
+            return self.tombstones(tenant, layer.suffix, self)
+        return chronicle_tombstones(tenant, layer, self)
 
     def watcher(self, connection: Connection) -> DatabaseWatcher:
         """The shared change stream of a connection's database."""

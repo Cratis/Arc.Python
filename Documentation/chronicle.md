@@ -104,8 +104,10 @@ unless `Schedule(..., event_source_id=...)` names another, and it is frozen when
 event types with personal or protected data are refused. Everything the append refuses refuses the schedules too, and everything
 a schedule refuses refuses the command with a `schedulesRefused` validation result. A key that is being delivered at that moment is
 `schedulesDelivering`, which a client may retry. The events of a command that returns schedules must share one event source, and
-it must return at least one event: schedule on its own with `event_log.schedule_append`. The kernel must be Chronicle 19.245.0 or
-later. `FakeEventStores` records the schedules in `event_log.schedules`, keyed, without delivering them.
+it must return at least one event: schedule on its own with `event_log.schedule_append`. A scheduled append accepts at most one
+concurrency scope. If only one event group specifies a scope and the others specify none, that scope applies to the whole append.
+The kernel must be Chronicle 19.245.0 or later. `FakeEventStores` records the schedules in `event_log.schedules`, keyed, without
+delivering them.
 
 | Chronicle says | Validation result |
 | --- | --- |

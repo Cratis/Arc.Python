@@ -22,14 +22,12 @@ from cratis_arc.rehearsals import (
     current_read_model_overlay,
     enter_read_model_overlay,
 )
-from cratis_arc.rehearsals.overlays import EmptyReadModelOverlayLayer
 from cratis_arc.results import Paging, Sorting
 from cratis_arc_mongodb import Collection, MongoDB
 from cratis_arc_mongodb.codec import to_document
 from cratis_arc_mongodb.overlay import (
     LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD,
     LAYER_FIELD,
-    TombstoneLayer,
     TombstoneLocation,
     chronicle_tombstones,
     overlay_ids,
@@ -119,32 +117,14 @@ def test_chronicle_keeps_the_tombstones_of_a_branch_with_the_event_store_of_its_
     )
 
 
-def test_a_tombstone_locator_gets_a_rehearsal_as_its_lowercased_name() -> None:
-    layer = TombstoneLayer.of(ReadModelOverlayLayer.for_rehearsal("Staging"))
-
-    assert layer == "staging"
-    assert layer.upper() == "STAGING"
-    assert layer.startswith("stag")
-    assert "x~" + layer == "x~staging"
-    assert f"{layer}" == "staging"
-    assert isinstance(layer, str)
-    assert {"staging": 1}[layer] == 1
-
-
-def test_a_tombstone_locator_gets_the_layer_too() -> None:
-    mongodb = MongoDB(url="mongodb://localhost", database="library")
-    layer = TombstoneLayer.of(ReadModelOverlayLayer.for_branch("abcdefghij", "Staging"))
-
-    assert isinstance(layer, ReadModelOverlayLayer)
-    assert layer.rehearsal == "staging"
-    assert layer.branch == "abcdefghij"
-    assert layer == "staging~abcdefghij"
-    assert layer.event_store_name("branch-tombstones") == "branch-tombstones~abcdefghij"
-    assert chronicle_tombstones("acme", layer, mongodb) == TombstoneLocation(
-        "library+es+acme~staging", "branch-tombstones~abcdefghij"
-    )
-    with pytest.raises(EmptyReadModelOverlayLayer):
-        TombstoneLayer()
+def test_mongodb_refuses_both_kinds_of_tombstone_locator() -> None:
+    with pytest.raises(ValueError):
+        MongoDB(
+            url="mongodb://localhost",
+            database="library",
+            tombstones=chronicle_tombstones,
+            layer_tombstones=chronicle_tombstones,
+        )
 
 
 # -- against MongoDB ------------------------------------------------------------------------------------------------
@@ -201,14 +181,15 @@ async def test_reads_in_a_rehearsal_see_it_on_top_of_production(mongodb: MongoDB
 @pytest.mark.mongodb
 async def test_a_string_tombstone_locator_still_finds_the_rehearsal_tombstones(mongodb: MongoDB) -> None:
     def locate(tenant: str | None, rehearsal: str, extension: MongoDB) -> TombstoneLocation | None:
+        assert type(rehearsal) is str
         if rehearsal.startswith("stag") and rehearsal.upper() == "STAGING":
             return TombstoneLocation(f"{extension.database}+es+{tenant or 'Default'}~" + rehearsal.lower())
         return None
 
-    mongodb.tombstones = locate
+    configured = MongoDB(url=mongodb.url, database=mongodb.database, tombstones=locate)
     try:
         await seed(mongodb)
-        staging: Collection[Author] = mongodb.collection(Author, rehearsal="Staging")
+        staging: Collection[Author] = configured.collection(Author, rehearsal="Staging")
         assert [a.first_name for a in await staging.find(sort="first_name")] == ["Ada", "Bea", "Di"]
 
         observable = await staging.observe(sort="first_name")
@@ -218,6 +199,7 @@ async def test_a_string_tombstone_locator_still_finds_the_rehearsal_tombstones(m
         finally:
             await iterator.aclose()
     finally:
+        await configured.close()
         await drop_tombstones(mongodb)
 
 
@@ -344,19 +326,25 @@ async def test_a_branch_of_a_rehearsal_reads_the_branch_then_the_rehearsal_live(
 
 @pytest.mark.mongodb
 async def test_a_layer_aware_tombstone_locator_finds_the_branch_tombstones(mongodb: MongoDB) -> None:
-    layers: list[ReadModelOverlayLayer] = []
+    overlay = ReadModelOverlay.for_branch("run-1", "Staging")
+    locations: dict[ReadModelOverlayLayer, TombstoneLocation] = {}
 
     def locate(tenant: str | None, layer: ReadModelOverlayLayer, extension: MongoDB) -> TombstoneLocation:
-        layers.append(layer)
-        return chronicle_tombstones(tenant, layer, extension)
+        assert any(layer is expected for expected in overlay.layers)
+        return locations[layer]
 
-    mongodb.tombstones = locate
+    configured = MongoDB(url=mongodb.url, database=mongodb.database, layer_tombstones=locate)
     try:
-        await seed_branches(mongodb)
-        branch: Collection[Author] = mongodb.collection(Author, overlay=ReadModelOverlay.for_branch("run-1", "Staging"))
+        _, suffix = await seed_branches(mongodb)
+        for layer in (
+            ReadModelOverlayLayer.for_branch(suffix, "Staging"),
+            ReadModelOverlayLayer.for_rehearsal("Staging"),
+        ):
+            locations[layer] = chronicle_tombstones(None, layer, mongodb)
+        branch: Collection[Author] = configured.collection(Author, overlay=overlay)
         assert [a.first_name for a in await branch.find(sort="first_name")] == ["Ada 2", "Cy", "Dee", "Gil"]
-        assert layers and all(isinstance(layer, str) and isinstance(layer, ReadModelOverlayLayer) for layer in layers)
     finally:
+        await configured.close()
         await drop_branch_tombstones(mongodb)
 
 
