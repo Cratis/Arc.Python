@@ -278,7 +278,7 @@ class Arc:
         """Declare a role the application uses, for the authorization manifest, without a :class:`Role` type.
 
         Declaring a role grants it to nobody and changes no check. Declaring it again with different content is refused
-        when the manifest is built.
+        when the ASGI host is created or the manifest is built.
         """
         self.declared_roles.append(
             RoleDeclaration(
