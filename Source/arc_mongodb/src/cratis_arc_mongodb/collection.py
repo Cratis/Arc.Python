@@ -236,7 +236,7 @@ class Collection(Generic[T]):
         if skip:
             stages.append({"$skip": skip})
         if limit:
-            stages.append({"$limit": limit})
+            stages.append({"$limit": abs(limit)})
         return stages
 
     # -- reading -----------------------------------------------------------------------------------------------
