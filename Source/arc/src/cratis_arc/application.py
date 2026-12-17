@@ -71,7 +71,7 @@ T = TypeVar("T")
 
 
 def _environment_from_variables() -> str:
-    for variable in ("CRATIS_ENVIRONMENT", "ARC_ENVIRONMENT", "ASPNETCORE_ENVIRONMENT", "ENVIRONMENT"):
+    for variable in ("CRATIS_ENVIRONMENT", "ARC_ENVIRONMENT"):
         value = os.environ.get(variable)
         if value:
             return value
@@ -87,8 +87,8 @@ class ArcOptions:
         segments_to_skip: Leading namespace segments left out of routes, proxy folders and the structure (``1``,
             the top-level package).
         environment: ``Development`` turns on exception detail, anonymous discovery routes, the event model explorer,
-            and rehearsals and availability overrides as sent in headers. Defaults to ``CRATIS_ENVIRONMENT``, then
-            ``Production``.
+            and rehearsals and availability overrides as sent in headers. Defaults to the first non-empty value of
+            ``CRATIS_ENVIRONMENT`` and ``ARC_ENVIRONMENT``, in that order, or ``Production`` if both are unset or empty.
         introspection: ``"anonymous"``, ``"authenticated"``, or ``False`` to remove the discovery routes.
             ``None`` serves them anonymously in Development and to authenticated callers elsewhere.
         trust_forwarded_identity_headers: Authenticate from unsigned ``x-ms-client-principal`` headers (Azure, Lens).
@@ -608,6 +608,12 @@ class Arc:
             )
         _check_routes(self)
         self._built = True
+        if self.options.is_development:
+            logger.warning(
+                "Arc Development mode is enabled: by default, Arc accepts rehearsal selection and availability "
+                "overrides from request headers, trusts unsigned forwarded identity headers, allows anonymous access "
+                "to discovery and query health, and includes exception details in responses."
+            )
         return self
 
     def set_identity_provider(self, function: Callable[..., Any], details: Any = None) -> Arc:

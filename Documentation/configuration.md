@@ -32,7 +32,7 @@ arc = Arc(
 | --- | --- | --- |
 | `route_prefix` | `"api"` | Prefix of command and query routes |
 | `segments_to_skip` | `1` | Leading namespace segments left out of routes, proxy folders, the structure and availability paths |
-| `environment` | From the environment, else `"Production"` | `"Development"` turns on exception detail, anonymous discovery, and rehearsals and availability overrides from headers |
+| `environment` | `CRATIS_ENVIRONMENT`, then `ARC_ENVIRONMENT`, else `"Production"` | `"Development"` turns on exception detail, anonymous discovery, and rehearsals and availability overrides from headers |
 | `introspection` | `None` | `"anonymous"`, `"authenticated"` or `False`; `None` is anonymous in Development and authenticated elsewhere. See [Introspection](introspection.md) |
 | `trust_forwarded_identity_headers` | `None` | Authenticate from `x-ms-client-principal` headers; `None` trusts them in Development only |
 | `forwarded_identity` | `None` | Verify the identity AuthProxy forwards and signs: `ForwardedIdentityOptions(audience, keys)`. See [Signed forwarded identity](authorization-and-identity.md#signed-forwarded-identity) |
@@ -54,7 +54,7 @@ arc = Arc(
 
 ### Environment
 
-`environment` defaults to the first of these variables that is set: `CRATIS_ENVIRONMENT`, `ARC_ENVIRONMENT`, `ASPNETCORE_ENVIRONMENT`, `ENVIRONMENT`. The comparison with `Development` ignores case.
+To opt in to Development, pass `ArcOptions(environment="Development")` or set `CRATIS_ENVIRONMENT=Development` (or `ARC_ENVIRONMENT=Development`). If `environment` is omitted, Arc uses the first non-empty value from `CRATIS_ENVIRONMENT` and `ARC_ENVIRONMENT`, in that order, or defaults to `Production`. The comparison with `Development` ignores case. Arc ignores `ASPNETCORE_ENVIRONMENT` and `ENVIRONMENT` and logs a warning when an application is built in Development.
 
 | | Development | Any other environment |
 | --- | --- | --- |
