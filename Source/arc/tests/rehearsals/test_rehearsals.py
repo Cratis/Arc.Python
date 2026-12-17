@@ -12,6 +12,7 @@ from cratis_arc.availability import AvailabilityExtension, InMemoryAvailability
 from cratis_arc.availability.definition import Availability
 from cratis_arc.rehearsals import (
     BRANCH_HEADER,
+    EXPECTED_REHEARSAL_HEADER,
     REHEARSAL_HEADER,
     DuplicateRehearsal,
     InvalidRehearsalName,
@@ -423,6 +424,71 @@ def test_a_refused_websocket_is_closed() -> None:
     client = TestClient(make()[0].asgi())
     with pytest.raises(WebSocketDisconnect) as closed:
         with client.websocket_connect("/.cratis/queries/ws", headers={REHEARSAL_HEADER: "Staging"}) as socket:
+            socket.receive_text()
+    assert closed.value.code == 1008
+
+
+# -- expecting a rehearsal ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("environment", "rehearsal", "expected"),
+    [
+        ("Development", "Staging", "staging"),
+        ("Development", "Staging", " STAGING "),
+        ("Production", None, "production"),
+        ("Production", None, "Production"),
+    ],
+)
+def test_a_request_runs_when_it_expects_the_rehearsal_it_runs_in(
+    environment: str, rehearsal: str | None, expected: str
+) -> None:
+    response = call(TestClient(make(environment)[0].asgi()), rehearsal, **{EXPECTED_REHEARSAL_HEADER: expected})
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("environment", "rehearsal", "expected", "effective"),
+    [
+        ("Development", "Staging", "Demo", "Staging"),
+        ("Development", "Staging", "production", "Staging"),
+        ("Production", None, "Staging", "production"),
+        ("Production", None, "", "production"),
+    ],
+)
+def test_a_request_that_expects_another_rehearsal_is_refused_before_it_runs(
+    environment: str, rehearsal: str | None, expected: str, effective: str
+) -> None:
+    arc, audit = make(environment)
+    response = call(TestClient(arc.asgi()), rehearsal, **{EXPECTED_REHEARSAL_HEADER: expected})
+    assert response.status_code == 409
+    assert response.json() == {"refusal": "rehearsal-mismatch", "effective": effective}
+    assert audit.records == []
+
+
+def test_an_expected_rehearsal_sent_twice_is_refused() -> None:
+    client = TestClient(make()[0].asgi())
+    headers = [(EXPECTED_REHEARSAL_HEADER, "production"), (EXPECTED_REHEARSAL_HEADER, "production")]
+    response = client.post(CALL, json={}, headers=headers)
+    assert response.status_code == 409
+
+
+def test_a_refused_rehearsal_is_refused_before_its_expectation_is_checked() -> None:
+    response = call(TestClient(make()[0].asgi()), "Staging", **{EXPECTED_REHEARSAL_HEADER: "Demo"}, **principal())
+    assert response.status_code == 403
+
+
+def test_the_expected_rehearsal_never_selects_one() -> None:
+    arc, _ = make("Development")
+    response = call(TestClient(arc.asgi()), **{EXPECTED_REHEARSAL_HEADER: "Staging"})
+    assert response.status_code == 409
+    assert response.json()["effective"] == "production"
+
+
+def test_a_websocket_that_expects_another_rehearsal_is_closed() -> None:
+    client = TestClient(make()[0].asgi())
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/.cratis/queries/ws", headers={EXPECTED_REHEARSAL_HEADER: "Staging"}) as socket:
             socket.receive_text()
     assert closed.value.code == 1008
 

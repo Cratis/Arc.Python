@@ -17,8 +17,10 @@ from ..context import ArcContext, QueryContext
 from ..forwarded_identity_hop import client_certificate_chain_of
 from ..rehearsals.resolution import (
     AVAILABILITY_OVERRIDES_HEADER,
+    EXPECTED_REHEARSAL_HEADER,
     REHEARSAL_HEADER,
     admit,
+    expected_rehearsal_mismatch,
     resolve_rehearsal,
 )
 from ..results import Paging, SortDirection, Sorting
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
 __all__ = [
     "RESERVED_QUERY_KEYS",
     "AuthenticationFailed",
+    "RehearsalMismatch",
     "RehearsalRefused",
     "build_context",
     "correlation_of",
@@ -62,6 +65,14 @@ class RehearsalRefused(AuthenticationFailed):
     production instead."""
 
     refusal: str = "forbidden"
+
+
+@dataclass
+class RehearsalMismatch(AuthenticationFailed):
+    """The request runs in another rehearsal than its ``x-cratis-expected-rehearsal`` states: refused with ``409`` and
+    ``{"refusal": "rehearsal-mismatch", "effective": ...}`` before any handler runs."""
+
+    effective: str = "production"
 
 
 def _allowed_severity(headers: Mapping[str, str]) -> int | None:
@@ -125,6 +136,11 @@ async def build_context(arc: Arc, connection: HTTPConnection) -> ArcContext | Au
         context,
         result.rehearsal_proof,
     )
+    if resolution.context is not None:
+        expected = connection.headers.getlist(EXPECTED_REHEARSAL_HEADER)
+        effective = expected_rehearsal_mismatch(expected, resolution.context)
+        if effective is not None:
+            return RehearsalMismatch(correlation_id, effective)
     if not await admit(arc, resolution, context, connection.url.path) or resolution.context is None:
         refusal = resolution.refusal.wire if resolution.refusal is not None else "forbidden"
         return RehearsalRefused(correlation_id, refusal)

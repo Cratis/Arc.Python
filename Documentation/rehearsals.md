@@ -86,6 +86,16 @@ A request that asks for a rehearsal it may not use is refused with `403 Forbidde
 | `undeclared` | No rehearsal of that name is declared, or the header is malformed |
 | `not-proven` | Behind AuthProxy, no signed proof covers the rehearsal |
 
+### Expecting a rehearsal
+
+A client can state the rehearsal it expects to run in with the `x-cratis-expected-rehearsal` header: a rehearsal name, or `production`. Arc checks it once the rehearsal is resolved and allowed, before the request is audited and before any handler runs. When the request runs in another rehearsal, Arc refuses it with `409 Conflict` and names the rehearsal the request runs in, so a page loaded in one rehearsal never writes into another after a switch:
+
+```json
+{"refusal": "rehearsal-mismatch", "effective": "production"}
+```
+
+The value is matched without regard to case or surrounding whitespace. Without the header, the request makes no claim and runs as before. An empty value or a header sent more than once is a mismatch. The header never selects a rehearsal; `x-cratis-rehearsal` does. A rehearsal that is refused is answered with its `403` first. A WebSocket handshake that expects another rehearsal is closed with `1008`.
+
 Code reads the rehearsal from the context, or asks for a `RehearsalContext`:
 
 ```python

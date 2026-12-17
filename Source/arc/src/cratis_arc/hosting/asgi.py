@@ -28,12 +28,14 @@ from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
 from ..introspection import commands_catalog, identity_details_schema, queries_catalog
 from ..rehearsals.endpoints import LIST_ROUTE, SELECTABLE_ROUTE, list_rehearsals, selectable_route
+from ..rehearsals.resolution import REHEARSAL_MISMATCH
 from ..rehearsals.switching import switching_status
 from ..results import CommandResult, QueryResult, ValidationResult
 from ..structure import application_structure
 from ..wire import dumps, encode
 from .request import (
     AuthenticationFailed,
+    RehearsalMismatch,
     RehearsalRefused,
     build_context,
     correlation_of,
@@ -94,8 +96,14 @@ class ArcHost:
 
     async def context_or_401(self, connection: HTTPConnection) -> ArcContext | Response:
         """The context of a request, or the response refusing it: ``401`` when authentication failed, ``403`` when it
-        asks for a rehearsal it may not use."""
+        asks for a rehearsal it may not use, ``409`` when it runs in another rehearsal than it expects."""
         context = await build_context(self.arc, connection)
+        if isinstance(context, RehearsalMismatch):
+            return ArcResponse(
+                {"refusal": REHEARSAL_MISMATCH, "effective": context.effective},
+                status_code=409,
+                headers={self.arc.options.correlation_header: str(context.correlation_id)},
+            )
         if isinstance(context, RehearsalRefused):
             return ArcResponse(
                 {"refusal": context.refusal},
