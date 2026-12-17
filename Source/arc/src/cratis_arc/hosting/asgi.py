@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket
 
-from ..authorization_manifest import authorization_manifest
+from ..authorization_manifest import authorization_manifest, roles_of
 from ..context import ArcContext, QueryContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
@@ -66,6 +66,8 @@ class ArcHost:
 
     def __init__(self, arc: Arc) -> None:
         self.arc = arc.build()
+        # Mounted hosts do not receive lifespan startup, so validate during host setup.
+        roles_of(self.arc)
         self.commands: dict[str, CommandDescriptor] = {d.route.rstrip("/").lower(): d for d in self.arc.commands}
         self.validations: dict[str, CommandDescriptor] = {
             (d.route.rstrip("/") + "/validate").lower(): d for d in self.arc.commands

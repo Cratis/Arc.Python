@@ -86,11 +86,26 @@ def test_a_role_declared_without_a_type_is_in_the_manifest() -> None:
     assert support["operatorOnly"] is True
 
 
-def test_a_role_declared_twice_with_different_content_is_refused() -> None:
-    application = arc().declare_role("Reader", "Says something else")
+@pytest.mark.parametrize(
+    ("description", "carries"),
+    [("Says something else", ()), ("Reads the workspace.", ("Auditor",))],
+    ids=["description", "carried-roles"],
+)
+def test_conflicting_role_declarations_are_refused_at_startup(description: str, carries: tuple[str, ...]) -> None:
+    application = arc().declare_role(Reader, description, carries=carries)
 
-    with pytest.raises(ValueError, match="declared more than once"):
-        authorization_manifest(application)
+    with pytest.raises(ValueError, match="Reader"), TestClient(application.asgi()):
+        pass
+
+
+def test_identical_role_declarations_are_allowed_at_startup() -> None:
+    application = arc().declare_role(Reader, "Reads the workspace.")
+
+    with TestClient(application.asgi()) as client:
+        response = client.get("/.cratis/authorization")
+
+    assert response.status_code == 200
+    assert [r["name"] for r in response.json()["roles"]].count("Reader") == 1
 
 
 def test_a_role_cannot_carry_itself() -> None:
