@@ -273,6 +273,7 @@ class Arc:
         *,
         carries: Sequence[str | type[Role]] = (),
         operator_only: bool = False,
+        system_owner: bool = False,
     ) -> Arc:
         """Declare a role the application uses, for the authorization manifest, without a :class:`Role` type.
 
@@ -280,7 +281,9 @@ class Arc:
         when the manifest is built.
         """
         self.declared_roles.append(
-            RoleDeclaration(role_name(name), description, tuple(role_name(c) for c in carries), operator_only)
+            RoleDeclaration(
+                role_name(name), description, tuple(role_name(c) for c in carries), operator_only, system_owner
+            )
         )
         return self
 

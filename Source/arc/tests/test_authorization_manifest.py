@@ -40,15 +40,31 @@ def test_roles_accepts_types_and_names_alike() -> None:
 def test_the_manifest_holds_declared_and_referenced_roles_in_order() -> None:
     manifest = authorization_manifest(arc())
 
-    assert [r["name"] for r in manifest["roles"]] == ["Auditor", "Reader", "workspace-maintainer"]
-    maintainer = manifest["roles"][2]
+    assert [r["name"] for r in manifest["roles"]] == ["Auditor", "Reader", "Staff", "workspace-maintainer"]
+    maintainer = manifest["roles"][3]
     assert maintainer == {
         "name": "workspace-maintainer",
         "description": "Runs the workspace.",
         "carries": ["Reader", "cratis-identity:access-administrator"],
         "operatorOnly": True,
+        "systemOwner": False,
     }
     assert manifest["roles"][0]["description"] == ""
+
+
+def test_a_system_owner_role_says_so_and_no_other_role_does() -> None:
+    application = arc().declare_role("Support", "Helps customers", system_owner=True)
+
+    owners = {r["name"]: r["systemOwner"] for r in authorization_manifest(application)["roles"]}
+
+    assert owners == {"Auditor": False, "Reader": False, "Staff": True, "Support": True, "workspace-maintainer": False}
+
+
+def test_the_same_role_with_and_without_the_system_owner_marker_is_refused() -> None:
+    application = arc().declare_role("Staff", "Runs the service.")
+
+    with pytest.raises(ValueError):
+        authorization_manifest(application)
 
 
 def test_the_manifest_holds_what_every_operation_requires() -> None:
@@ -90,7 +106,7 @@ def test_the_manifest_is_served_at_the_discovery_route() -> None:
     response = client.get("/.cratis/authorization")
 
     assert response.status_code == 200
-    assert [r["name"] for r in response.json()["roles"]] == ["Auditor", "Reader", "workspace-maintainer"]
+    assert [r["name"] for r in response.json()["roles"]] == ["Auditor", "Reader", "Staff", "workspace-maintainer"]
 
 
 class _NotAPackageRole(Role):
