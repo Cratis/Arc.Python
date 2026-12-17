@@ -45,13 +45,17 @@ __all__ = [
     "AVAILABILITY_OVERRIDES_HEADER",
     "AVAILABILITY_OVERRIDE_PERMISSION_HEADER",
     "BRANCH_HEADER",
+    "EXPECTED_REHEARSAL_HEADER",
+    "PRODUCTION_WIRE",
     "REHEARSAL_HEADER",
+    "REHEARSAL_MISMATCH",
     "RehearsalRefusal",
     "RehearsalResolution",
     "admit",
     "current_rehearsal",
     "detached_context",
     "entered_rehearsal",
+    "expected_rehearsal_mismatch",
     "rehearsal_of",
     "resolve_rehearsal",
 ]
@@ -59,6 +63,13 @@ __all__ = [
 logger = logging.getLogger("cratis_arc.rehearsals")
 
 REHEARSAL_HEADER = "x-cratis-rehearsal"
+EXPECTED_REHEARSAL_HEADER = "x-cratis-expected-rehearsal"
+"""The rehearsal a client's page loaded in: a rehearsal name, or :data:`PRODUCTION_WIRE`. It never selects a rehearsal;
+a request whose expectation differs from the rehearsal it runs in is refused with ``409``."""
+PRODUCTION_WIRE = "production"
+"""Production on the wire: in :data:`EXPECTED_REHEARSAL_HEADER` and as the effective rehearsal of a mismatch."""
+REHEARSAL_MISMATCH = "rehearsal-mismatch"
+"""The refusal of a request whose expected rehearsal differs from the one it runs in."""
 BRANCH_HEADER = "x-cratis-branch"
 """Never selectable from outside; Arc ignores it from callers."""
 AVAILABILITY_OVERRIDES_HEADER = "x-cratis-availability-overrides"
@@ -205,6 +216,21 @@ async def resolve_rehearsal(
 
 def _subject(principal: Principal) -> str | None:
     return (principal.id or principal.name or None) if principal.is_authenticated else None
+
+
+def expected_rehearsal_mismatch(expected_values: Sequence[str], context: RehearsalContext) -> str | None:
+    """The effective rehearsal (its name, or :data:`PRODUCTION_WIRE`) when the ``x-cratis-expected-rehearsal`` values of
+    a request (every value, as sent) do not match it, or ``None`` when the request may run, as Arc on .NET decides.
+
+    Absent means the client made no claim. Anything else that is not exactly the effective rehearsal, ignoring case and
+    surrounding whitespace, is a mismatch, a repeated or empty header included: the client asked for a guarantee, so a
+    value Arc cannot honour must not run silently."""
+    effective = context.name or PRODUCTION_WIRE
+    if not expected_values:
+        return None
+    if len(expected_values) == 1 and expected_values[0].strip().lower() == effective.lower():
+        return None
+    return effective
 
 
 async def admit(arc: Arc, resolution: RehearsalResolution, context: ArcContext, path: str) -> bool:
