@@ -9,13 +9,14 @@ an operation names without a declaration is in it with an empty description.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from .role import RoleDeclaration, declaration_of, registered_roles
 
 if TYPE_CHECKING:
     from .application import Arc
-    from .artifacts import AuthorizationOptions
+    from .artifacts import AuthorizationOptions, Policy
 
 __all__ = ["authorization_manifest", "roles_of"]
 
@@ -75,6 +76,12 @@ def _normalized(declaration: RoleDeclaration) -> RoleDeclaration:
     )
 
 
+def _policy_name(policy: Policy) -> str:
+    while isinstance(policy, partial) and not hasattr(policy, "__name__"):
+        policy = policy.func
+    return getattr(policy, "__name__", type(policy).__name__)
+
+
 def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) -> dict[str, Any]:
     applicable = [n for n in arc.authorization.namespaces if n.applies_to(name)]
     policies = [*options.policies, *(p for n in applicable for p in n.policies)]
@@ -83,7 +90,7 @@ def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) ->
         "kind": kind,
         "name": name,
         "roles": sorted({r for r in roles if r.strip()}),
-        "policies": sorted({getattr(p, "__name__", repr(p)) for p in policies}),
+        "policies": sorted({_policy_name(p) for p in policies}),
         "scopes": [],
         "allowsAnonymous": options.allow_anonymous and not applicable,
     }
