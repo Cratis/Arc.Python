@@ -60,7 +60,7 @@ The same route serves every transport:
 
 | Request | Answers |
 | --- | --- |
-| `GET <route>` | A snapshot of the current value: `200`, or `202` with `isReady: false` when the stream has no value yet |
+| `GET <route>` | A snapshot of the current value: `200`, or `202` with `isReady: false` and a `notReadyHint` explaining how to wait when the stream has no value yet |
 | `GET <route>?waitForFirstResult=true&waitForFirstResultTimeout=5` | Waits for the first value: `408` when the wait expires, `500` when the stream completes empty. The timeout defaults to `ArcOptions.observable_wait_timeout_seconds` (30) and is capped at 300 |
 | `GET <route>` with `Accept: text/event-stream` | Direct Server-Sent Events: one `data: <query result>` frame per emission |
 | A WebSocket upgrade on `<route>` | `{"type": "Data", "data": <query result>}` per emission; answers `{"type": "Ping", "timestamp": t}` with a `Pong` |

@@ -19,19 +19,24 @@ async def test_snapshot_is_200_with_the_current_value(client: httpx.AsyncClient)
     assert response.status_code == 200 and response.json()["data"] == [book("1", "Dune")]
 
 
-async def test_snapshot_of_a_stream_without_a_value_is_202_and_not_a_failure(client: httpx.AsyncClient) -> None:
+async def test_snapshot_of_a_stream_without_a_value_is_202_with_a_hint(client: httpx.AsyncClient) -> None:
     response = await client.get(ROUTE + "pending-books")
     body = response.json()
     assert response.status_code == 202
     assert body["isReady"] is False and body["hasExceptions"] is False and "data" not in body
+    assert "'waitForFirstResult=true'" in body["notReadyHint"]
+    assert "'waitForFirstResultTimeout=<seconds>'" in body["notReadyHint"]
+    assert "30-second default" in body["notReadyHint"]
 
 
-async def test_wait_for_first_result_returns_the_first_value(client: httpx.AsyncClient) -> None:
+async def test_wait_for_first_result_returns_the_first_value_without_a_hint(client: httpx.AsyncClient) -> None:
     request = asyncio.ensure_future(client.get(ROUTE + "pending-books?waitForFirstResult=true"))
     await asyncio.sleep(0.05)
     State.pending.next([Book(id="1", title="Late")])
     response = await request
-    assert response.status_code == 200 and response.json()["data"] == [book("1", "Late")]
+    body = response.json()
+    assert response.status_code == 200 and body["data"] == [book("1", "Late")]
+    assert "notReadyHint" not in body
 
 
 async def test_wait_for_first_result_times_out_with_408(client: httpx.AsyncClient) -> None:

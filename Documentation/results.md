@@ -47,6 +47,8 @@ Every command and query in Arc for Python answers with an envelope of the [Arc H
 
 `data` is present only on success. Without paging, `size` is `0` and `totalItems` counts every item. On the hubs, a message may also carry `changeSet`; see [observable queries](observable-queries.md#change-sets).
 
+`notReadyHint` is an optional string present only on a plain-HTTP `202` response when an observable query has not yet produced a result. It explains how to wait using `waitForFirstResult=true` and how to override the default with `waitForFirstResultTimeout=<seconds>`. The field is omitted from all other responses.
+
 ## Statuses
 
 The status follows the envelope, checked in this order:

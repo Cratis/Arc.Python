@@ -92,7 +92,7 @@ class ObservableHost:
         result = execution.result
         if result.is_ready or not _truthy(reserved.get("waitforfirstresult", "false")):
             await observable.close()
-            return self.host.json(context, request, result.status, result.to_wire(), **extra)
+            return self._snapshot_response(request, context, result, extra)
 
         iterator = observable.subscribe()
         status = 200
@@ -112,6 +112,20 @@ class ObservableHost:
             await _aclose(iterator)
             await observable.close()
         return self.host.json(context, request, status, result.to_wire(), **extra)
+
+    def _snapshot_response(
+        self, request: Request, context: ArcContext, result: QueryResult, extra: dict[str, str]
+    ) -> Response:
+        status = result.status
+        wire = result.to_wire()
+        if status == 202 and not result.has_exceptions:
+            default_timeout = self._wait_timeout({})
+            wire["notReadyHint"] = (
+                "No result is available for this request yet. Repeat the request with the query-string parameter "
+                "'waitForFirstResult=true' to wait for the first available result "
+                f"('waitForFirstResultTimeout=<seconds>' overrides the {default_timeout:g}-second default)."
+            )
+        return self.host.json(context, request, status, wire, **extra)
 
     def _wait_timeout(self, reserved: dict[str, Any]) -> float:
         default = self.arc.options.observable_wait_timeout_seconds
