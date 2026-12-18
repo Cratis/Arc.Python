@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -33,6 +34,7 @@ from cratis_arc_mongodb.overlay import (
     overlay_ids,
     overlay_stages,
 )
+from pymongo.asynchronous.collection import AsyncCollection
 
 # -- the pipeline ---------------------------------------------------------------------------------------------------
 
@@ -85,6 +87,31 @@ def test_a_branch_of_a_rehearsal_sees_the_branch_then_the_rehearsal_live() -> No
             }
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    [ReadModelOverlay.for_rehearsal("staging"), ReadModelOverlay.for_branch("run-1", fork_point=41)],
+    ids=["rehearsal", "branch"],
+)
+@pytest.mark.parametrize(("limit", "expected_limits"), [(-2, [2]), (0, [])], ids=["negative", "zero"])
+async def test_find_in_an_overlay_sends_only_a_positive_limit_to_mongodb(
+    monkeypatch: pytest.MonkeyPatch, overlay: ReadModelOverlay, limit: int, expected_limits: list[int]
+) -> None:
+    cursor = MagicMock()
+    cursor.__aiter__.return_value = []
+    aggregate = AsyncMock(return_value=cursor)
+    monkeypatch.setattr(AsyncCollection, "aggregate", aggregate)
+    mongodb = MongoDB(url="mongodb://localhost", database="library", tombstones=lambda *_: None)
+
+    try:
+        await mongodb.collection(Author, overlay=overlay).find(limit=limit)
+    finally:
+        await mongodb.close()
+
+    aggregate.assert_awaited_once()
+    pipeline = aggregate.await_args.args[0]
+    assert [stage["$limit"] for stage in pipeline if "$limit" in stage] == expected_limits
 
 
 def test_canonical_keys_become_the_ids_documents_store() -> None:

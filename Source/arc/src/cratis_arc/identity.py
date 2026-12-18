@@ -55,10 +55,14 @@ class IdentityContext:
 
 @dataclass
 class IdentityDetails:
-    """The details of a signed-in user; ``is_user_authorized=False`` makes ``/.cratis/me`` answer 403."""
+    """The details of a signed-in user; ``is_user_authorized=False`` makes ``/.cratis/me`` answer 403.
+
+    Optional ``roles`` are displayed in the identity response only, not used for authorization.
+    """
 
     details: Any = None
     is_user_authorized: bool = True
+    roles: Sequence[str] | None = None
 
 
 class IdentityDetailsProvider(Protocol):
@@ -161,16 +165,31 @@ class IdentityResult:
     details: Any = None
     is_authorized: bool = True
     status: int = 200
+    details_roles: Sequence[str] | None = None
 
     def to_wire(self) -> dict[str, Any]:
+        roles = list(self.principal.roles)
+        if self.is_authorized:
+            roles = _response_roles(self.principal.roles, self.details_roles)
         return {
             "id": self.principal.id,
             "name": self.principal.name,
             "isAuthenticated": self.principal.is_authenticated,
             "isAuthorized": self.is_authorized,
-            "roles": list(self.principal.roles),
+            "roles": roles,
             "details": encode(self.details) if self.details is not None else {},
         }
+
+
+def _response_roles(principal_roles: Sequence[str], details_roles: Sequence[str] | None) -> list[str]:
+    # .NET ordinal equality and ordering compare UTF-16 code units. Unlike Python, .NET does not
+    # consider U+001C through U+001F whitespace.
+    ordinal_roles = {
+        role.encode("utf-16-be", errors="surrogatepass")
+        for role in (*principal_roles, *(details_roles or ()))
+        if role and (not role.isspace() or any("\x1c" <= char <= "\x1f" for char in role))
+    }
+    return [role.decode("utf-16-be", errors="surrogatepass") for role in sorted(ordinal_roles)]
 
 
 async def resolve_identity(provider: _ProviderRegistration | None, context: ArcContext) -> IdentityResult:
@@ -189,7 +208,7 @@ async def resolve_identity(provider: _ProviderRegistration | None, context: ArcC
     if isinstance(value, IdentityDetails):
         if not value.is_user_authorized:
             return IdentityResult(principal, value.details, is_authorized=False, status=403)
-        return IdentityResult(principal, value.details)
+        return IdentityResult(principal, value.details, details_roles=value.roles)
     return IdentityResult(principal, value)
 
 

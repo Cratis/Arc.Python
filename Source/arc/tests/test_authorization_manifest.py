@@ -1,6 +1,10 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+
 import pytest
 from cratis_arc import Arc, ArcOptions, Role, RoleDeclaration, roles
 from cratis_arc.authorization_manifest import authorization_manifest
@@ -86,11 +90,26 @@ def test_a_role_declared_without_a_type_is_in_the_manifest() -> None:
     assert support["operatorOnly"] is True
 
 
-def test_a_role_declared_twice_with_different_content_is_refused() -> None:
-    application = arc().declare_role("Reader", "Says something else")
+@pytest.mark.parametrize(
+    ("description", "carries"),
+    [("Says something else", ()), ("Reads the workspace.", ("Auditor",))],
+    ids=["description", "carried-roles"],
+)
+def test_conflicting_role_declarations_are_refused_at_startup(description: str, carries: tuple[str, ...]) -> None:
+    application = arc().declare_role(Reader, description, carries=carries)
 
-    with pytest.raises(ValueError, match="declared more than once"):
-        authorization_manifest(application)
+    with pytest.raises(ValueError, match="Reader"), TestClient(application.asgi()):
+        pass
+
+
+def test_identical_role_declarations_are_allowed_at_startup() -> None:
+    application = arc().declare_role(Reader, "Reads the workspace.")
+
+    with TestClient(application.asgi()) as client:
+        response = client.get("/.cratis/authorization")
+
+    assert response.status_code == 200
+    assert [r["name"] for r in response.json()["roles"]].count("Reader") == 1
 
 
 def test_a_role_cannot_carry_itself() -> None:
@@ -107,6 +126,51 @@ def test_the_manifest_is_served_at_the_discovery_route() -> None:
 
     assert response.status_code == 200
     assert [r["name"] for r in response.json()["roles"]] == ["Auditor", "Reader", "Staff", "workspace-maintainer"]
+
+
+_POLICY_SECRET = "manifest-policy-secret-sentinel"
+
+
+def can_rename_workspace(secret: str) -> bool:
+    return bool(secret)
+
+
+@dataclass
+class WorkspacePolicy:
+    secret: str
+
+    def __call__(self) -> bool:
+        return bool(self.secret)
+
+
+class ForwardingPolicy:
+    def __getattr__(self, name: str) -> str:
+        return _POLICY_SECRET
+
+    def __call__(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected_name"),
+    [
+        (partial(can_rename_workspace, _POLICY_SECRET), "can_rename_workspace"),
+        (WorkspacePolicy(_POLICY_SECRET), "WorkspacePolicy"),
+        (ForwardingPolicy(), "ForwardingPolicy"),
+    ],
+    ids=["partial", "callable-object", "attribute-forwarding-object"],
+)
+def test_the_manifest_names_policies_without_exposing_bound_values(
+    policy: Callable[..., bool], expected_name: str
+) -> None:
+    application = arc().authorize_namespace("Tests.Fixtures.Workspace", policies=[policy])
+    with TestClient(application.asgi()) as client:
+        response = client.get("/.cratis/authorization")
+
+    assert response.status_code == 200
+    assert _POLICY_SECRET not in response.text
+    rename = next(o for o in response.json()["operations"] if o["name"].endswith("RenameWorkspace"))
+    assert rename["policies"] == [expected_name]
 
 
 class _NotAPackageRole(Role):

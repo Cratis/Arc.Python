@@ -9,13 +9,15 @@ an operation names without a declaration is in it with an empty description.
 
 from __future__ import annotations
 
+from functools import partial
+from types import BuiltinFunctionType, FunctionType, MethodType
 from typing import TYPE_CHECKING, Any
 
 from .role import RoleDeclaration, declaration_of, registered_roles
 
 if TYPE_CHECKING:
     from .application import Arc
-    from .artifacts import AuthorizationOptions
+    from .artifacts import AuthorizationOptions, Policy
 
 __all__ = ["authorization_manifest", "roles_of"]
 
@@ -75,6 +77,18 @@ def _normalized(declaration: RoleDeclaration) -> RoleDeclaration:
     )
 
 
+_NAMED = (FunctionType, MethodType, BuiltinFunctionType, type)
+
+
+def _policy_name(policy: Policy) -> str:
+    """Name a policy by its function or type, never by a value it holds (a partial's arguments, an object's fields)."""
+    target: object = policy
+    while isinstance(target, partial):
+        target = target.func
+    name = target.__name__ if isinstance(target, _NAMED) else None
+    return name if isinstance(name, str) else type(target).__name__
+
+
 def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) -> dict[str, Any]:
     applicable = [n for n in arc.authorization.namespaces if n.applies_to(name)]
     policies = [*options.policies, *(p for n in applicable for p in n.policies)]
@@ -83,7 +97,7 @@ def _operation(arc: Arc, kind: str, name: str, options: AuthorizationOptions) ->
         "kind": kind,
         "name": name,
         "roles": sorted({r for r in roles if r.strip()}),
-        "policies": sorted({getattr(p, "__name__", repr(p)) for p in policies}),
+        "policies": sorted({_policy_name(p) for p in policies}),
         "scopes": [],
         "allowsAnonymous": options.allow_anonymous and not applicable,
     }
