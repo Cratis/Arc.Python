@@ -7,7 +7,7 @@ import base64
 import inspect
 import json
 from collections.abc import AsyncIterator
-from typing import Annotated, Union
+from typing import Annotated, Optional, Union
 
 import httpx
 import pytest
@@ -227,7 +227,7 @@ def as_optional(owner: Annotated[str, CallerIdentity.ID] | None) -> list[Note]:
     return []
 
 
-def as_typing_optional(owner: Annotated[str, CallerIdentity.ID] | None) -> list[Note]:  # noqa: UP007
+def as_typing_optional(owner: Optional[Annotated[str, CallerIdentity.ID]]) -> list[Note]:  # noqa: UP007, UP045
     return []
 
 
@@ -251,6 +251,21 @@ def as_twice(owner: Annotated[str, CallerIdentity.ID, CallerIdentity.USER_NAME])
     return []
 
 
+def deeply_nested() -> object:
+    annotation: object = Annotated[str, CallerIdentity.ID]
+    for _ in range(40):
+        annotation = list[annotation]  # type: ignore[valid-type]
+
+    def declared() -> list[Note]:
+        return []
+
+    declared.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [inspect.Parameter("owner", inspect.Parameter.KEYWORD_ONLY, annotation=annotation)],
+        return_annotation=list[Note],
+    )
+    return declared
+
+
 @pytest.mark.parametrize(
     "declared",
     [
@@ -262,6 +277,7 @@ def as_twice(owner: Annotated[str, CallerIdentity.ID, CallerIdentity.USER_NAME])
         as_list,
         as_list_of_marked,
         as_twice,
+        deeply_nested(),
     ],
 )
 def test_an_unsupported_parameter_form_fails_at_registration(declared: object) -> None:
@@ -276,6 +292,17 @@ def with_extra_metadata(owner: Annotated[str, "doc", CallerIdentity.ID]) -> list
 def test_other_metadata_beside_the_marker_is_supported() -> None:
     described = describe_query(QueryFunction(with_extra_metadata, QueryOptions()), {}, ArcOptions().routes)
     assert [p.name for p in described.caller_identity] == ["owner"] and described.parameters == []
+
+
+def with_documentation_naming_the_marker(owner: Annotated[str, "Uses CallerIdentity for display"]) -> list[Note]:
+    return []
+
+
+def test_documentation_that_names_the_marker_is_an_ordinary_argument() -> None:
+    described = describe_query(
+        QueryFunction(with_documentation_naming_the_marker, QueryOptions()), {}, ArcOptions().routes
+    )
+    assert described.caller_identity == [] and [p.name for p in described.parameters] == ["owner"]
 
 
 # -- finding 2: names the host reads from the request ------------------------------------------------------------

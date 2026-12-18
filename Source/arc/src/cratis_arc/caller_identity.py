@@ -51,20 +51,32 @@ DENIED_REASON = "The caller has no identity for the query"
 """Why a caller without the identity a query asks for is refused."""
 
 
-def _mentions(annotation: Any, depth: int = 0) -> bool:
-    """Whether a caller identity marker appears anywhere in an annotation."""
-    if depth > 16:
-        return False
-    if isinstance(annotation, str):
-        return "CallerIdentity" in annotation
+def _mentions(annotation: Any, seen: set[int] | None = None) -> bool:
+    """Whether a caller identity marker appears anywhere in an annotation.
+
+    Unresolved annotation text (a string or forward reference) counts when it names ``CallerIdentity``. A string that is
+    ``Annotated`` metadata is documentation, not a type, and never counts. Nesting has no depth limit: an annotation
+    too deep to walk raises, so registration fails closed instead of binding the parameter from the request.
+    """
     if isinstance(annotation, CallerIdentity):
         return True
+    if isinstance(annotation, str):
+        return "CallerIdentity" in annotation
+    if isinstance(annotation, typing.ForwardRef):
+        return "CallerIdentity" in annotation.__forward_arg__
+    seen = set() if seen is None else seen
+    if id(annotation) in seen:
+        return False
+    seen.add(id(annotation))
     value = getattr(annotation, "__value__", None)  # a ``type X = ...`` alias
-    if value is not None and _mentions(value, depth + 1):
+    if value is not None and _mentions(value, seen):
         return True
+    if typing.get_origin(annotation) is typing.Annotated:
+        base, *metadata = typing.get_args(annotation)
+        return _mentions(base, seen) or any(_mentions(m, seen) for m in metadata if not isinstance(m, str))
     if isinstance(annotation, (list, tuple)):
-        return any(_mentions(item, depth + 1) for item in annotation)
-    return any(_mentions(item, depth + 1) for item in typing.get_args(annotation))
+        return any(_mentions(item, seen) for item in annotation)
+    return any(_mentions(item, seen) for item in typing.get_args(annotation))
 
 
 def caller_identity_of(annotation: Any, query: str, name: str) -> CallerIdentity | None:
@@ -79,7 +91,8 @@ def caller_identity_of(annotation: Any, query: str, name: str) -> CallerIdentity
     if typing.get_origin(annotation) is typing.Annotated:
         base, *metadata = typing.get_args(annotation)
         parts = [m for m in metadata if isinstance(m, CallerIdentity)]
-        if base is str and len(parts) == 1 and not any(_mentions(m) for m in metadata if m is not parts[0]):
+        others = [m for m in metadata if m is not parts[0] and not isinstance(m, str)] if parts else []
+        if base is str and len(parts) == 1 and not any(_mentions(m) for m in others):
             return parts[0]
     raise TypeError(
         f"Parameter '{name}' of query '{query}' asks for a caller identity, which is only valid on a parameter "
