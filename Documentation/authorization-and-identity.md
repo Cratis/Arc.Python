@@ -480,6 +480,8 @@ def provide(context: IdentityContext) -> UserDetails | IdentityDetails:
 
 - The provider receives an `IdentityContext` (`principal`, `tenant_id`, `id`, `name`, `roles`, and the operation `context`) and may ask for services. It may be `async`.
 - Return the details, or `IdentityDetails(details=..., is_user_authorized=False)` to answer `403`.
+- Use `IdentityDetails(details=..., roles=["Reviewer"])` to include extra roles in a successful response. `/.cratis/me` combines these with the principal's roles, drops blanks and duplicates, and sorts case-sensitively in ordinal order without trimming nonblank roles.
+  These roles are display only: they do not change the principal or grant access to commands, queries, or policies.
 - An anonymous caller gets `401`. Without a provider, `/.cratis/me` answers `404`.
 - The identity also reports the current `rehearsal` and what the caller can `switching`; see [Rehearsals](rehearsals.md#what-cratisme-reports).
 - Responses are `Cache-Control: no-store, private` and delete the `.cratis-identity` cookie: the identity is always derived from the authenticated principal, never from a cookie the client sends.
