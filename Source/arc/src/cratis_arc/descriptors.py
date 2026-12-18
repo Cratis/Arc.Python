@@ -23,6 +23,7 @@ from .artifacts import (
     doc_summary,
     module_of,
 )
+from .caller_identity import CallerIdentityParameter, caller_identity_of
 from .naming import camel, kebab, namespace_segments, pascal
 from .observable import Observable
 from .types import FieldInfo, TypeShape, fields_of, is_model, is_value_type, resolved_signature, shape_of
@@ -144,6 +145,8 @@ class QueryDescriptor:
     container: str
     result_shape: TypeShape
     availability: Any = None
+    caller_identity: list[CallerIdentityParameter] = field(default_factory=list)
+    """The parameters filled from the caller's identity. They are not in :attr:`parameters`."""
 
     @property
     def fully_qualified_name(self) -> str:
@@ -288,8 +291,13 @@ def describe_query(
         container = ".".join(namespace)
 
     parameters: list[QueryParameter] = []
+    caller_identity: list[CallerIdentityParameter] = []
     for pname, parameter in signature.parameters.items():
         annotation = hints.get(pname, parameter.annotation)
+        part = caller_identity_of(annotation, name, pname)
+        if part is not None:
+            caller_identity.append(CallerIdentityParameter(pname, part))
+            continue
         if annotation is inspect.Parameter.empty or not is_value_type(annotation):
             continue
         pshape = shape_of(annotation)
@@ -318,6 +326,7 @@ def describe_query(
         container=container,
         result_shape=shape,
         availability=function.__arc_availability__,
+        caller_identity=caller_identity,
     )
     if read_model is not None:
         read_model.queries.append(descriptor)

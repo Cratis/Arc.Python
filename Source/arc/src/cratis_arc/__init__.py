@@ -16,6 +16,7 @@ from .authentication import (
     ForwardedIdentityHandler,
     RolesProvider,
 )
+from .caller_identity import CallerIdentity
 from .concepts import concept, is_concept
 from .context import DEFAULT_TENANT, ArcContext, Claim, Principal, QueryContext, current_context
 from .identity import (
@@ -61,6 +62,7 @@ __all__ = [
     "AuthenticationRequest",
     "AuthenticationResult",
     "ClaimsTransformation",
+    "CallerIdentity",
     "Claim",
     "CommandContext",
     "CommandResult",

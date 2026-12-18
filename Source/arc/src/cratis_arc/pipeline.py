@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
+from .caller_identity import resolve_caller_identity, without_caller_identity
 from .context import ArcContext, QueryContext, reset_current_context, set_current_context
 from .descriptors import CommandDescriptor, QueryDescriptor
 from .observable import Observable, as_observable
@@ -381,6 +382,7 @@ class QueryPipeline:
         execution = QueryExecution(result=result, context=context, descriptor=descriptor)
         if context.query is None:
             context.query = QueryContext()
+        arguments = without_caller_identity(arguments, descriptor.caller_identity)
         context.query.arguments = dict(arguments)
         try:
             gate = await self.arc.gate(context, descriptor, arguments)
@@ -401,10 +403,20 @@ class QueryPipeline:
                 result.authorization_failure_reason = decision.reason
                 return execution
 
+            injected: dict[str, Any] = {}
+            for caller in descriptor.caller_identity:
+                value = resolve_caller_identity(context.principal, caller.part)
+                if value is None:
+                    result.is_authorized = False
+                    result.authorization_failure_reason = "The caller has no identity for the query"
+                    return execution
+                injected[caller.name] = value
+
             bound, errors = self.bind_arguments(descriptor, arguments)
             if errors:
                 result.validation_results.extend(errors)
                 return execution
+            bound.update(injected)
             returned = await invoke(descriptor.function, context, provided=bound)
             observable = (
                 as_observable(returned) if descriptor.is_observable or isinstance(returned, Observable) else None
