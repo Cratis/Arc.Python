@@ -79,6 +79,14 @@ The hubs carry many subscriptions over one connection, with the envelope of the 
 - Messages larger than 64 KiB close a WebSocket with code `1009`.
 - `ArcOptions.observable_keep_alive_ms` (25 000) sets the keep-alive interval; `0` turns it off.
 
+### Single-request SSE subscribe
+
+Opt in with `ArcOptions(single_request_subscribe=True)`. Open `GET /.cratis/queries/sse?subscribe=<base64url>` to start a subscription on the instance serving the stream. Encode the subscribe POST body as UTF-8 JSON and unpadded base64url, leaving out `connectionId` (the server ignores it if sent). Disabled or malformed requests return `400`; an encoded parameter longer than 4 KiB returns `414`. Base64url does not hide arguments: URLs may appear in access logs, so never put credentials or secrets in the subscription payload.
+
+Browsers do not preflight credentialed GETs. When `Origin` is present, it must match the request's origin (the scheme and `Host` seen by ASGI, including the effective port) or an entry in `ArcOptions.allowed_websocket_origins`, such as `("https://ui.example.com",)`. Without `Origin`, the request is allowed unless `Sec-Fetch-Site` is `cross-site`. Rejected origins return `403`. Behind a reverse proxy, preserve the public `Host` and configure the ASGI server or trusted proxy middleware to set the public scheme; Arc does not read raw forwarded headers for this check. A configured `"*"` trusts any supplied `Origin`, so use explicit origins for credentialed deployments.
+
+An enabled hub sends `Connected` with `supportsSingleRequestSubscribe: true` before the first query frame. The subscription uses the GET's caller, tenant and rehearsal. A query denial then emits `Unauthorized` without query data; the stream is already open. Close the stream to cancel the subscription. If the capability is absent, use the legacy subscribe POST. POST subscribe and unsubscribe still require instance affinity.
+
 ## Change sets
 
 On the hubs, a subscription chooses a `transferMode`:

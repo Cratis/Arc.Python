@@ -43,6 +43,8 @@ arc = Arc(
 | `correlation_header` | `"X-Correlation-ID"` | The correlation id header |
 | `query_http_method` | `True` | Serve the RFC `QUERY` method beside `GET` on query routes |
 | `observable_keep_alive_ms` | `25000` | Keep-alive interval of the observable query hubs; `0` turns it off |
+| `single_request_subscribe` | `False` | Allow a hub SSE GET to carry its [initial subscription](observable-queries.md#single-request-sse-subscribe) |
+| `allowed_websocket_origins` | `None` | Additional origins trusted for single-request SSE subscribe; the request's own origin is already trusted |
 | `observable_wait_timeout_seconds` | `30.0` | Default wait of `waitForFirstResult`; a request can ask for up to 300 seconds |
 | `query_health` | `QueryHealthOptions()` | Who may read `/.cratis/queries/health` |
 | `tenancy` | `TenancyOptions()` | How the tenant of a request is resolved |

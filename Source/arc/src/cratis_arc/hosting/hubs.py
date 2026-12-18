@@ -12,10 +12,10 @@ one of ``Subscribe``, ``Unsubscribe``, ``QueryResult``, ``Unauthorized``, ``Erro
 * The SSE hub streams from ``GET /.cratis/queries/sse``; ``POST /.cratis/queries/sse/subscribe`` and
   ``/unsubscribe`` carry the ``connectionId`` of the stream. A control request for an unknown connection, or from a
   caller other than the one that opened the stream (compared on principal id and authentication state, as Arc on
-  .NET does), answers 404.
+  .NET does), answers 404. If enabled, the SSE GET can also carry an initial subscription in ``subscribe``.
 
-Every subscription runs through the ordinary query pipeline with the context of the connection (WebSocket) or of the
-control request (SSE), and is authorized on its own: a denied one ends with ``Unauthorized`` for its ``queryId``
+Every subscription runs through the ordinary query pipeline with the context of the request that subscribed, and
+is authorized on its own: a denied one ends with ``Unauthorized`` for its ``queryId``
 without disturbing the others. Revisions order the operations of a ``queryId``: a duplicate is idempotent, a stale
 one is ignored, and an unsubscribe tombstone wins over a delayed subscribe of the same revision.
 """
@@ -30,7 +30,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from starlette.requests import Request
 from starlette.responses import Response
@@ -44,6 +44,7 @@ from ..query_health import QUERY_HEALTH_NAME, QUERY_HEALTH_ROUTE, QueryHealthTra
 from ..query_health import SubscriptionMetadata as HealthSubscription
 from ..results import QueryResult
 from ..wire import dumps
+from ._sse_subscribe import decode_initial_subscription, initial_subscription_too_large, trusts_initial_subscription
 from .request import AuthenticationFailed, build_context, query_context_from
 from .routes import HttpRoute, WebSocketRoute
 
@@ -239,7 +240,7 @@ class EventStream(Response):
 
     Unlike a streaming generator, it notices the client leaving while it waits for the next frame and always runs
     ``on_close``, so the subscriptions behind it end promptly. ``keep_alive`` returns a frame to send after that many
-    seconds of silence.
+    seconds of silence. ``on_first_frame_sent`` runs once, after the first successful write.
     """
 
     media_type = "text/event-stream"
@@ -250,6 +251,7 @@ class EventStream(Response):
         *,
         on_start: Callable[[EventStream], Awaitable[None]] | None = None,
         on_close: Callable[[], Awaitable[None]] | None = None,
+        on_first_frame_sent: Callable[[], None] | None = None,
         keep_alive: tuple[float, Callable[[], Any]] | None = None,
     ) -> None:
         merged = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **(headers or {})}
@@ -259,6 +261,7 @@ class EventStream(Response):
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._on_start = on_start
         self._on_close = on_close
+        self._on_first_frame_sent = on_first_frame_sent
         self._keep_alive = keep_alive
         self.closed = False
 
@@ -285,6 +288,7 @@ class EventStream(Response):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
         disconnected = asyncio.ensure_future(_wait_for_disconnect(receive))
+        first_frame_sent = self._on_first_frame_sent
         client_left = False
         try:
             if self._on_start is not None:
@@ -305,6 +309,9 @@ class EventStream(Response):
                 except OSError:
                     client_left = True
                     break
+                if first_frame_sent is not None and not disconnected.done():
+                    first_frame_sent()
+                    first_frame_sent = None
         finally:
             self.closed = True
             disconnected.cancel()
@@ -588,9 +595,21 @@ class Hubs:
         return Response(status_code=401 if subscription.unauthorized else 200)
 
     async def _sse_stream(self, request: Request) -> Response:
+        enabled = self.arc.options.single_request_subscribe
+        values = request.query_params.getlist("subscribe")
+        if values and not enabled:
+            return Response(status_code=400)
+        if values and not trusts_initial_subscription(request, self.arc.options.allowed_websocket_origins):
+            return Response(status_code=403)
+
         context = await self.host.context_or_401(request)
         if isinstance(context, Response):
             return context
+
+        initial = _read_initial_subscription(",".join(values)) if values else None
+        if isinstance(initial, Response):
+            return initial
+
         connection_id = str(uuid.uuid4())
         holder: dict[str, _Session] = {}
 
@@ -601,9 +620,17 @@ class Hubs:
             session = _Session(connection_id, "SSE", context, write)
             holder["session"] = session
             self._sessions[connection_id] = session
-            stream.put(self._connected(connection_id))
+            connected = self._connected(connection_id)
+            if enabled:
+                connected["supportsSingleRequestSubscribe"] = True
+            stream.put(connected)
             if self._closing:
                 stream.end()
+
+        def subscribe_after_connected() -> None:
+            if initial is not None and not self._closing:
+                session = holder["session"]
+                self.subscribe(session, *initial, session.context)
 
         async def close() -> None:
             self.untrack(end)
@@ -618,6 +645,7 @@ class Hubs:
             {self.arc.options.correlation_header: str(context.correlation_id)},
             on_start=start,
             on_close=close,
+            on_first_frame_sent=subscribe_after_connected if initial is not None else None,
             keep_alive=(self.keep_alive_seconds, ping),
         )
         end = stream.end
@@ -630,9 +658,7 @@ class Hubs:
         self, session: _Session, query_id: str, revision: Any, request: Any, context: ArcContext
     ) -> _Subscription | None:
         """Reserve and start a subscription; ``None`` when the request is ignored (invalid, stale or duplicate)."""
-        if not isinstance(request, dict) or not _non_empty(request.get("queryName")):
-            return None
-        if not is_valid_revision(revision):
+        if not _valid_query_request(request) or not is_valid_revision(revision):
             return None
         operation = session.subscriptions.try_subscribe(query_id, revision)
         if operation is None:
@@ -704,7 +730,23 @@ class Hubs:
             session.subscriptions.terminate(query_id, subscription.operation)
 
 
-def _non_empty(value: Any) -> bool:
+def _read_initial_subscription(encoded: str) -> tuple[str, int | None, dict[str, Any]] | Response:
+    if initial_subscription_too_large(encoded):
+        return Response(status_code=414)
+    body = decode_initial_subscription(encoded)
+    if not isinstance(body, dict):
+        return Response(status_code=400)
+    query_id, revision, request = body.get("queryId"), body.get("revision"), body.get("request")
+    if not _non_empty(query_id) or not is_valid_revision(revision) or not _valid_query_request(request):
+        return Response(status_code=400)
+    return query_id, revision, request
+
+
+def _valid_query_request(request: Any) -> TypeGuard[dict[str, Any]]:
+    return isinstance(request, dict) and _non_empty(request.get("queryName"))
+
+
+def _non_empty(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and value != ""
 
 

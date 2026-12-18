@@ -115,6 +115,9 @@ class ArcOptions:
         query_health: Who may read ``/.cratis/queries/health``.
         switching: What callers may switch: rehearsals, tenants and availability overrides. Everything is off by
             default.
+        single_request_subscribe: Allow a hub SSE GET to carry its initial subscription. Off by default.
+        allowed_websocket_origins: Additional origins trusted for single-request SSE subscribe. ``None`` and an
+            empty list allow no additional origins; ``"*"`` as an entry trusts any Origin header.
     """
 
     route_prefix: str = "api"
@@ -138,6 +141,8 @@ class ArcOptions:
     metadata_directory: str | None = None
     event_model_strict: bool = False
     switching: SwitchingOptions = field(default_factory=SwitchingOptions)
+    single_request_subscribe: bool = False
+    allowed_websocket_origins: Sequence[str] | None = None
 
     @property
     def is_development(self) -> bool:

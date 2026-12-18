@@ -53,6 +53,7 @@ async def test_stream_opens_with_connected_in_exact_sse_frames(make_host: Any) -
     assert stream.response_headers["cache-control"] == "no-cache"
     assert connected["type"] == "Connected" and connected["keepAliveIntervalMs"] == 7_000
     assert connected["supportsSubscriptionRevisions"] is True
+    assert "supportsSingleRequestSubscribe" not in connected
     assert stream.raw.startswith(b"data: {") and stream.raw.endswith(b"}\n\n") and stream.raw.count(b"\n") == 2
     await stream.close()
 
