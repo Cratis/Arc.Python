@@ -82,7 +82,7 @@ def my_books(
 - The parameter is not a query argument: it is not read, validated or required, and is not in `/.cratis/queries` or the generated proxies.
 - A value sent for it, in any capitalisation, in the query string, a `QUERY` body or a subscription, is dropped. The filters, policies and the query never see it, and the request is not answered with an error.
 - A caller that is not authenticated, or has no such claim or an empty one, is not authorized: `403` with `isAuthorized: false`, before arguments are validated. The query does not run. The same holds on every transport, including the observable ones.
-- The parameter must be annotated `str` (not `str | None`); anything else raises `TypeError` when the application is built.
+- The parameter must be annotated exactly `Annotated[str, CallerIdentity.X]`; `str | None`, `Optional`, unions, containers and any other form raise `TypeError` when the application is built. So does a name the host reads from the request (`page`, `pageSize`, `sortBy`, `sortDirection`, `waitForFirstResult`, the tenant key). A whitespace-only value counts as missing.
 
 ## Routes, names and methods
 

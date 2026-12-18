@@ -57,3 +57,8 @@ class Note(BaseModel):
     def observe_mine(owner: Annotated[str, CallerIdentity.ID], category: str = "none") -> Observable[list[Note]]:
         State.runs.append((owner, category))
         return State.stream
+
+    @query(allow_anonymous=True)
+    def open_plain(category: str = "none") -> list[Note]:
+        State.runs.append(("", category))
+        return []

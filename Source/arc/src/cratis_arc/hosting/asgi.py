@@ -23,6 +23,7 @@ from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket
 
 from ..authorization_manifest import authorization_manifest, roles_of
+from ..caller_identity import DENIED_REASON, lacks_caller_identity
 from ..context import ArcContext, QueryContext
 from ..descriptors import CommandDescriptor, QueryDescriptor
 from ..identity import resolve_identity
@@ -281,6 +282,11 @@ class ArcHost:
             return context
         is_query_method = request.method.upper() == "QUERY"
         extra = {"Cache-Control": "no-store"} if is_query_method else {}
+        if lacks_caller_identity(descriptor, context.principal):
+            denied = QueryResult(correlation_id=context.correlation_id)
+            denied.is_authorized = False
+            denied.authorization_failure_reason = DENIED_REASON
+            return self.json(context, request, denied.status, denied.to_wire(), **extra)
         arguments, reserved, error = await self.query_request(request, context)
         query_context, direction_error = query_context_from(
             reserved.get("page"), reserved.get("pagesize"), reserved.get("sortby"), reserved.get("sortdirection")

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from starlette.requests import HTTPConnection
 
 from ..authentication import AuthenticationRequest, authenticate
+from ..caller_identity import RESERVED_QUERY_KEYS
 from ..context import ArcContext, QueryContext
 from ..forwarded_identity_hop import client_certificate_chain_of
 from ..rehearsals.resolution import (
@@ -38,8 +39,6 @@ __all__ = [
     "correlation_of",
     "query_context_from",
 ]
-
-RESERVED_QUERY_KEYS = {"page", "pagesize", "sortby", "sortdirection", "waitforfirstresult", "waitforfirstresulttimeout"}
 
 
 def correlation_of(arc: Arc, headers: Mapping[str, str]) -> uuid.UUID:

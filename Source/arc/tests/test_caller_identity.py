@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, Union
 
 import httpx
 import pytest
-from cratis_arc import Arc, ArcOptions, CallerIdentity
+from cratis_arc import Arc, ArcOptions, CallerIdentity, Claim, Principal
 from cratis_arc.artifacts import QueryFunction, QueryOptions
+from cratis_arc.caller_identity import check_caller_identity_names, resolve_caller_identity
 from cratis_arc.descriptors import describe_query
 from cratis_arc.hosting import ArcHost
 from cratis_arc.proxies import render_proxies
@@ -19,6 +21,7 @@ from cratis_arc.proxies import render_proxies
 from .fixtures.owned import notes
 from .fixtures.owned.notes import Note, State
 from .observable.driver import SseStream, WebSocketSession
+from .observable.test_sse_hub import SUBSCRIBE, connection_of
 
 ROUTE = "/api/notes/"
 PREFIX = "Tests.Fixtures.Owned.Notes.Note."
@@ -220,7 +223,19 @@ def as_int(owner: Annotated[int, CallerIdentity.ID]) -> list[Note]:
     return []
 
 
-def as_optional(owner: Annotated[str | None, CallerIdentity.ID]) -> list[Note]:
+def as_optional(owner: Annotated[str, CallerIdentity.ID] | None) -> list[Note]:
+    return []
+
+
+def as_typing_optional(owner: Annotated[str, CallerIdentity.ID] | None) -> list[Note]:  # noqa: UP007
+    return []
+
+
+def as_union(owner: Union[Annotated[str, CallerIdentity.ID], int]) -> list[Note]:  # noqa: UP007
+    return []
+
+
+def as_inner_optional(owner: Annotated[str | None, CallerIdentity.ID]) -> list[Note]:
     return []
 
 
@@ -228,7 +243,156 @@ def as_list(owner: Annotated[list[str], CallerIdentity.ID]) -> list[Note]:
     return []
 
 
-@pytest.mark.parametrize("declared", [as_int, as_optional, as_list])
-def test_an_unsupported_parameter_type_fails_at_registration(declared: object) -> None:
+def as_list_of_marked(owner: list[Annotated[str, CallerIdentity.ID]]) -> list[Note]:
+    return []
+
+
+def as_twice(owner: Annotated[str, CallerIdentity.ID, CallerIdentity.USER_NAME]) -> list[Note]:
+    return []
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        as_int,
+        as_optional,
+        as_typing_optional,
+        as_union,
+        as_inner_optional,
+        as_list,
+        as_list_of_marked,
+        as_twice,
+    ],
+)
+def test_an_unsupported_parameter_form_fails_at_registration(declared: object) -> None:
     with pytest.raises(TypeError, match="owner"):
-        _describe(QueryFunction(declared, QueryOptions()))
+        _describe(QueryFunction(declared, QueryOptions()))  # type: ignore[arg-type]
+
+
+def with_extra_metadata(owner: Annotated[str, "doc", CallerIdentity.ID]) -> list[Note]:
+    return []
+
+
+def test_other_metadata_beside_the_marker_is_supported() -> None:
+    described = describe_query(QueryFunction(with_extra_metadata, QueryOptions()), {}, ArcOptions().routes)
+    assert [p.name for p in described.caller_identity] == ["owner"] and described.parameters == []
+
+
+# -- finding 2: names the host reads from the request ------------------------------------------------------------
+
+
+def named(name: str) -> object:
+    def declared() -> list[Note]:
+        return []
+
+    declared.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=Annotated[str, CallerIdentity.ID])],
+        return_annotation=list[Note],
+    )
+    return declared
+
+
+@pytest.mark.parametrize(
+    "name", ["page", "page_size", "pageSize", "sort_by", "sort_direction", "tenant_id", "tenantId"]
+)
+def test_a_name_the_host_reads_from_the_request_fails_at_registration(name: str) -> None:
+    described = describe_query(QueryFunction(named(name), QueryOptions()), {}, ArcOptions().routes)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=name):
+        check_caller_identity_names(described, "tenantId")
+
+
+async def test_a_spoofed_value_is_stripped_whatever_the_casing_rules(client: httpx.AsyncClient) -> None:
+    response = await client.get(ROUTE + "mine?OWNER=x&Owner=y&category=c", headers=caller())
+    assert State.runs == [("authenticated-id", "c")]
+    assert response.status_code == 200
+
+
+# -- finding 3: the identity check comes first -------------------------------------------------------------------
+
+
+async def test_anonymous_caller_with_a_bad_sort_direction_is_refused_not_told_it_is_malformed(
+    client: httpx.AsyncClient,
+) -> None:
+    for route in (
+        "mine?sortDirection=bogus",
+        "observe-mine?sortDirection=bogus",
+        "observe-mine?waitForFirstResult=true&sortDirection=bogus",
+    ):
+        response = await client.get(ROUTE + route)
+        assert response.status_code == 403, route
+    assert State.runs == []
+
+
+async def test_an_anonymous_caller_is_refused_before_a_query_filter_can_answer(host: ArcHost) -> None:
+    from cratis_arc import QueryResult
+
+    async def answers(context: object, descriptor: object) -> QueryResult:
+        return QueryResult()
+
+    host.arc.add_query_filter(answers)  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://testserver") as client:
+        assert (await client.get(ROUTE + "mine?category=a")).status_code == 403
+        assert (await client.get(ROUTE + "mine?category=a", headers=caller())).status_code == 200
+    assert State.runs == []
+
+
+async def test_a_query_without_the_marker_keeps_its_order(client: httpx.AsyncClient) -> None:
+    response = await client.get(ROUTE + "open-plain?sortDirection=bogus")
+    assert response.status_code == 400
+
+
+# -- finding 4: blank values -------------------------------------------------------------------------------------
+
+
+def principal_with(*claims: Claim, name: str = "") -> Principal:
+    return Principal(id="x", name=name, claims=claims, is_authenticated=True)
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\t \n"])
+def test_a_blank_sub_is_missing(blank: str) -> None:
+    assert resolve_caller_identity(principal_with(Claim("sub", blank), name="Ada"), CallerIdentity.ID) is None
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_preferred_username_falls_back_to_the_name(blank: str) -> None:
+    claims = principal_with(Claim("preferred_username", blank), name="Ada")
+    assert resolve_caller_identity(claims, CallerIdentity.USER_NAME) == "Ada"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_name_is_missing(blank: str) -> None:
+    assert (
+        resolve_caller_identity(principal_with(Claim("preferred_username", " "), name=blank), CallerIdentity.USER_NAME)
+        is None
+    )
+
+
+async def test_a_blank_sub_over_http_is_refused(client: httpx.AsyncClient) -> None:
+    assert (await client.get(ROUTE + "open-mine", headers=caller("   "))).status_code == 403
+    assert State.runs == []
+
+
+# -- finding 5: the subscribe POST answers like the other transports --------------------------------------------
+
+
+async def test_a_subscribe_post_without_sub_is_403(host: ArcHost) -> None:
+    headers = caller(None)
+    stream = await SseStream(host, "/.cratis/queries/sse", headers=headers).open()
+    try:
+        connection_id = await connection_of(stream)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://testserver") as client:
+            response = await client.post(
+                SUBSCRIBE,
+                json={
+                    "connectionId": connection_id,
+                    "queryId": "q1",
+                    "revision": 1,
+                    "request": {"queryName": PREFIX + "ObserveMine"},
+                },
+                headers=headers,
+            )
+        assert response.status_code == 403
+        assert (await stream.next())["type"] == "Unauthorized"
+    finally:
+        await stream.close()
+    assert State.runs == []
