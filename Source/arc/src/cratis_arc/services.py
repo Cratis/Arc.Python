@@ -194,12 +194,35 @@ async def invoke(
     context: ArcContext,
     provided: dict[str, Any] | None = None,
     by_type: dict[Any, Any] | None = None,
+    *,
+    command: Any = None,
 ) -> Any:
     """Call ``function`` with its parameters resolved: by name from ``provided``, by type from ``by_type``, else
-    from the services of the context. Awaits the result when it is awaitable."""
+    from the services of the context. Awaits the result when it is awaitable.
+
+    ``command`` is the ``CommandContext`` of the command whose function this is; resolvers see it through
+    :func:`~cratis_arc.context.current_command_context` while the parameters are resolved, never in the body.
+    """
+    if command is None:
+        kwargs = await _resolve_parameters(function, context, provided or {}, by_type or {})
+    else:
+        from .context import close_command_scope, open_command_scope
+
+        opened = open_command_scope(command)
+        try:
+            kwargs = await _resolve_parameters(function, context, provided or {}, by_type or {})
+        finally:
+            close_command_scope(opened)
+    result = function(**kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    return result
+
+
+async def _resolve_parameters(
+    function: Callable[..., Any], context: ArcContext, provided: dict[str, Any], by_type: dict[Any, Any]
+) -> dict[str, Any]:
     signature, hints = resolved_signature(function)
-    provided = provided or {}
-    by_type = by_type or {}
     kwargs: dict[str, Any] = {}
     for name, parameter in signature.parameters.items():
         if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
@@ -223,10 +246,7 @@ async def invoke(
                 continue
             raise UnresolvedDependencyError(annotation, name)
         kwargs[name] = value
-    result = function(**kwargs)
-    if inspect.isawaitable(result):
-        result = await result
-    return result
+    return kwargs
 
 
 Factory = Callable[..., Any | Awaitable[Any]]

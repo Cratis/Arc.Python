@@ -309,18 +309,19 @@ def enter(context: RehearsalContext) -> Iterator[RehearsalContext]:
 
 
 def detached_context(rehearsal: RehearsalContext) -> contextvars.Context:
-    """A copy of the current context with no current operation and ``rehearsal`` entered, for work that outlives the
-    operation that starts it, such as the reactors of an event store opened during a request.
+    """A copy of the current context with no current operation or command and ``rehearsal`` entered, for work that
+    outlives the operation that starts it, such as the reactors of an event store opened during a request.
 
     Run a task in it with ``asyncio.create_task(work, context=detached_context(rehearsal))``; the tasks that task
     starts run in it too.
     """
-    from ..context import set_current_context
+    from ..context import mask_command_scope, set_current_context
 
     context = contextvars.copy_context()
 
     def prepare() -> None:
         set_current_context(None)
+        mask_command_scope()
         _entered.set(rehearsal)
 
     context.run(prepare)

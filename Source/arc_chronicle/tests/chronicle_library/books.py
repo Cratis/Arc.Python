@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -12,6 +14,7 @@ from uuid import UUID, uuid4
 
 from cratis_arc import ArcContext, Result, ValidationResult, command, concept, query, read_model
 from cratis_arc.rehearsals import current_rehearsal
+from cratis_arc.services import invoke
 from cratis_arc_chronicle import ForEventSource, Schedule
 from cratis_chronicle import (
     ConcurrencyScope,
@@ -187,6 +190,27 @@ class LoanPeek(BaseModel):
     async def peek(loans: BookLoans | None = None) -> list[LoanPeek]:
         return [LoanPeek(saw_loans=loans is not None)]
 
+    @query
+    async def watch(context: ArcContext) -> AsyncIterator[LoanPeek]:
+        yield LoanPeek(saw_loans=await loans_seen_by(context))
+
+
+async def loans_seen_by(context: ArcContext) -> bool:
+    """Whether a function invoked with ``context`` gets ``BookLoans`` injected."""
+
+    def look(loans: BookLoans | None = None) -> bool:
+        return loans is not None
+
+    return bool(await invoke(look, context))
+
+
+@dataclass
+class LaterPeek:
+    """Work a command handler started: it looks for ``BookLoans`` once ``gate`` is set."""
+
+    gate: asyncio.Event
+    task: asyncio.Future[bool]
+
 
 @command
 class PeekAtLoansWhileBorrowing(BaseModel):
@@ -196,6 +220,34 @@ class PeekAtLoansWhileBorrowing(BaseModel):
 
     async def handle(self, context: ArcContext) -> Any:
         return await context.arc.perform(LoanPeek.peek, context)
+
+
+@command
+class PeekAtLoansLater(BaseModel):
+    """Starts work that looks for ``BookLoans`` with the command's context after the command ended."""
+
+    book_id: BookId = Field(json_schema_extra={"key": True})
+
+    def handle(self, context: ArcContext) -> LaterPeek:
+        gate = asyncio.Event()
+
+        async def later() -> bool:
+            await gate.wait()
+            return await loans_seen_by(context)
+
+        return LaterPeek(gate=gate, task=asyncio.ensure_future(later()))
+
+
+@command
+class WatchLoansWhileBorrowing(BaseModel):
+    """Performs an observable query with its own context and answers with the first value it iterates."""
+
+    book_id: BookId = Field(json_schema_extra={"key": True})
+
+    async def handle(self, context: ArcContext) -> Any:
+        execution = await context.arc.query_pipeline.perform(context.arc.query_for(LoanPeek.watch), {}, context)
+        assert execution.observable is not None
+        return await anext(aiter(execution.observable.subscribe()))
 
 
 @command

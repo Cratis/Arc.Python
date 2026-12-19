@@ -19,11 +19,13 @@ from chronicle_library.books import (
     BorrowMaybeKeyedBook,
     BorrowTextKeyedBook,
     LoanPeek,
+    PeekAtLoansLater,
     PeekAtLoansWhileBorrowing,
     RegisterBook,
     ShelfFilled,
     ShelveBook,
     Unkeyed,
+    WatchLoansWhileBorrowing,
 )
 from cratis_arc import Arc, ArcOptions
 from cratis_arc.testing import user
@@ -269,6 +271,47 @@ async def test_a_query_performed_with_a_context_after_its_command_ended_does_not
     assert peeked.validation_results == []
     assert peeked.data == [LoanPeek(saw_loans=False)]
     assert reads == []
+
+
+async def test_work_a_command_handler_started_does_not_get_the_commands_read_model(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(PeekAtLoansLater(book_id=book_id))
+    result.response.gate.set()
+
+    assert await result.response.task is False
+    assert reads == []
+
+
+async def test_an_observable_query_iterated_by_a_command_handler_does_not_get_the_commands_read_model(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(WatchLoansWhileBorrowing(book_id=book_id))
+
+    assert result.validation_results == []
+    assert result.response == LoanPeek(saw_loans=False)
+    assert reads == []
+
+
+async def test_a_command_still_gets_its_read_model_in_its_handler(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(BorrowExistingBook(book_id=book_id))
+
+    assert result.is_success
+    assert reads == [(BookLoans, str(book_id))]
 
 
 async def test_a_query_reads_the_event_log_of_its_tenant(stores: FakeEventStores) -> None:
