@@ -159,6 +159,24 @@ class BorrowBook(BaseModel):
 
 
 @command
+class BorrowMaybeKeyedBook(BaseModel):
+    """A key that may be missing: an optional read model must not stand in for a read that never happened."""
+
+    book_id: BookId | None = Field(default=None, json_schema_extra={"key": True})
+
+    def handle(self, loans: BookLoans | None) -> BookBorrowed:
+        return BookBorrowed(borrower="someone")
+
+
+@command
+class BorrowTextKeyedBook(BaseModel):
+    book_id: str = Field(json_schema_extra={"key": True})
+
+    def handle(self, loans: BookLoans | None) -> BookBorrowed:
+        return BookBorrowed(borrower="someone")
+
+
+@command
 class BorrowExistingBook(BaseModel):
     book_id: BookId = Field(json_schema_extra={"key": True})
 

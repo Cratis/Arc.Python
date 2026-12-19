@@ -15,6 +15,8 @@ from chronicle_library.books import (
     BookShelved,
     BorrowBook,
     BorrowExistingBook,
+    BorrowMaybeKeyedBook,
+    BorrowTextKeyedBook,
     RegisterBook,
     ShelfFilled,
     ShelveBook,
@@ -186,6 +188,25 @@ async def test_a_command_reads_the_read_model_of_its_key(scenario: CommandScenar
 async def test_a_required_read_model_that_does_not_exist_is_a_missing_dependency(scenario: CommandScenario) -> None:
     result = await scenario.execute(BorrowExistingBook(book_id=book()))
     assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+
+
+async def test_an_optional_read_model_without_a_key_is_a_missing_dependency(scenario: CommandScenario) -> None:
+    result = await scenario.execute(BorrowMaybeKeyedBook(book_id=None))
+
+    assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+    scenario.should_not_have_appended()
+
+
+@pytest.mark.parametrize("key", ["", "   "])
+async def test_an_optional_read_model_with_a_blank_key_is_a_missing_dependency(
+    scenario: CommandScenario, key: str
+) -> None:
+    scenario.given_read_model(BookLoans, key, BookLoans(title="Dune", on_loan=False))
+
+    result = await scenario.execute(BorrowTextKeyedBook(book_id=key))
+
+    assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+    scenario.should_not_have_appended()
 
 
 async def test_a_query_reads_the_event_log_of_its_tenant(stores: FakeEventStores) -> None:
