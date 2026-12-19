@@ -563,7 +563,6 @@ class Arc:
             problem = OnBehalfOfSigningKeys.of(on_behalf_of).problem
             if problem is not None:
                 logger.error("On-behalf forwarding is misconfigured and refuses every forward: %s", problem)
-        validate_switching_options(self.options.switching)
         client_certificate = self.options.forwarded_identity_client_certificate
         validate_client_certificate_options(client_certificate)
         if client_certificate is not None and client_certificate.required:
@@ -613,6 +612,8 @@ class Arc:
                 )
             )
         _check_routes(self)
+        # Last among the fallible steps, so a build that fails and is retried warns once.
+        validate_switching_options(self.options.switching)
         self._built = True
         if self.options.is_development:
             logger.warning(

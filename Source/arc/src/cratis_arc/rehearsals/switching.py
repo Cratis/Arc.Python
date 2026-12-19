@@ -86,7 +86,7 @@ def _read_roles(value: object) -> tuple[tuple[str, ...], bool]:
         return (), False
     if isinstance(value, str):
         entries: Sequence[object] = value.split(",")
-    elif isinstance(value, (list, tuple, set, frozenset)):
+    elif isinstance(value, (list, tuple)):
         entries = list(value)
     else:
         return (), True
@@ -236,7 +236,14 @@ async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> Re
         return RehearsalRefusal.SWITCHING_NOT_ALLOWED
     access = await _await(arc.switching_policy.access_to(context, rehearsal))
     if access is RehearsalAccess.SELECTABLE:
-        roles = () if arc.options.is_development else _rehearsal_roles(arc.options.switching)
+        if arc.options.is_development:
+            return None
+        try:
+            roles = _rehearsal_roles(arc.options.switching)
+        except InvalidSwitchingConfiguration:
+            # The restriction cannot be read, so nobody passes it: dropping it would fail open.
+            logger.error("switching.rehearsal_roles cannot be read; every rehearsal selection is refused")
+            return RehearsalRefusal.NOT_PERMITTED
         if roles and not any(context.principal.is_in_role(role) for role in roles):
             return RehearsalRefusal.NOT_PERMITTED
         return None
