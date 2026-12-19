@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 from pydantic import TypeAdapter, ValidationError
 
 from .caller_identity import (
-    DENIED_REASON,
     lacks_caller_identity,
     resolve_caller_identity,
     without_caller_identity,
@@ -318,6 +317,8 @@ class QueryExecution:
     observable: Observable[Any] | None = None
     context: ArcContext | None = None
     descriptor: QueryDescriptor | None = None
+    caller_identity_refused: bool = False
+    """Set when the query was refused because the caller lacks the identity it asks for."""
 
     def emission(self, value: Any) -> QueryResult:
         """The query result for one value the stream emitted, with paging and sorting applied."""
@@ -392,7 +393,7 @@ class QueryPipeline:
         try:
             if lacks_caller_identity(descriptor, context.principal):
                 result.is_authorized = False
-                result.authorization_failure_reason = DENIED_REASON
+                execution.caller_identity_refused = True
                 return execution
             gate = await self.arc.gate(context, descriptor, arguments)
             if gate is not None:
@@ -417,7 +418,7 @@ class QueryPipeline:
                 value = resolve_caller_identity(context.principal, caller.part)
                 if value is None:
                     result.is_authorized = False
-                    result.authorization_failure_reason = DENIED_REASON
+                    execution.caller_identity_refused = True
                     return execution
                 injected[caller.name] = value
 

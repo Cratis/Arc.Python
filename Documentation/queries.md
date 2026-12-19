@@ -81,8 +81,9 @@ def my_books(
 
 - The parameter is not a query argument: it is not read, validated or required, and is not in `/.cratis/queries` or the generated proxies.
 - A value sent for it, in any capitalisation, in the query string, a `QUERY` body or a subscription, is dropped. The filters, policies and the query never see it, and the request is not answered with an error.
-- A caller that is not authenticated, or has no such claim or an empty one, is not authorized: `403` with `isAuthorized: false`, before arguments are validated. The query does not run. The same holds on every transport, including the observable ones.
-- The parameter must be annotated exactly `Annotated[str, CallerIdentity.X]`; `str | None`, `Optional`, unions, containers and any other form raise `TypeError` when the application is built. So does a name the host reads from the request (`page`, `pageSize`, `sortBy`, `sortDirection`, `waitForFirstResult`, the tenant key). A whitespace-only value counts as missing.
+- A caller that is not authenticated, or has no such claim or a blank one (empty or whitespace-only), is not authorized: `403` with `isAuthorized: false` and an empty `authorizationFailureReason`, before arguments are validated. The query does not run. The same holds on every transport, including the observable ones.
+- The parameter must be annotated exactly `Annotated[str, CallerIdentity.X]`; `str | None`, `Optional`, unions, containers and any other form raise `TypeError` when the application is built. So does a name the host reads from the request (`page`, `pageSize`, `sortBy`, `sortDirection`, `waitForFirstResult`, the tenant key). The reserved names are matched case-insensitively, in both snake_case and camelCase, and any name starting with `wait` is reserved too.
+- The value is injected exactly as the principal carries it: it is not trimmed. Whitespace only decides whether it is blank, and a blank value counts as missing.
 
 ## Routes, names and methods
 

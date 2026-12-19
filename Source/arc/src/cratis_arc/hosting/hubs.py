@@ -37,7 +37,6 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
-from ..caller_identity import DENIED_REASON
 from ..change_sets import ChangeSetShaper, TransferMode
 from ..context import ArcContext
 from ..pipeline import QueryExecution
@@ -655,7 +654,7 @@ class Hubs:
             result = execution.result
             if not result.is_authorized:
                 subscription.unauthorized = True
-                if result.authorization_failure_reason == DENIED_REASON:
+                if execution.caller_identity_refused:
                     subscription.unauthorized_status = 403
                 await session.send(subscription, _message("Unauthorized", queryId=query_id, revision=revision))
                 return

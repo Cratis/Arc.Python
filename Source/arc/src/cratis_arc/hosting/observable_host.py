@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
-from ..caller_identity import DENIED_REASON, lacks_caller_identity
+from ..caller_identity import lacks_caller_identity
 from ..context import ArcContext
 from ..descriptors import QueryDescriptor
 from ..pipeline import QueryExecution
@@ -170,7 +170,6 @@ class ObservableHost:
         if isinstance(target, QueryDescriptor) and lacks_caller_identity(target, context.principal):
             denied = QueryResult(correlation_id=context.correlation_id)
             denied.is_authorized = False
-            denied.authorization_failure_reason = DENIED_REASON
             await websocket.accept()
             await websocket.send_text(dumps({"type": "Data", "data": denied.to_wire()}).decode())
             await websocket.close()

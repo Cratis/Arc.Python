@@ -47,9 +47,6 @@ RESERVED_QUERY_KEYS = frozenset(
 )
 """The query-string keys the host reads before a query sees its arguments, lowercase."""
 
-DENIED_REASON = "The caller has no identity for the query"
-"""Why a caller without the identity a query asks for is refused."""
-
 
 def _mentions(annotation: Any, seen: set[int] | None = None) -> bool:
     """Whether a caller identity marker appears anywhere in an annotation.

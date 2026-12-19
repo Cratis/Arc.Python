@@ -60,6 +60,7 @@ async def client(host: ArcHost) -> AsyncIterator[httpx.AsyncClient]:
 async def test_anonymous_caller_is_refused_and_the_query_does_not_run(client: httpx.AsyncClient) -> None:
     response = await client.get(ROUTE + "open-mine")
     assert response.status_code == 403 and response.json()["isAuthorized"] is False
+    assert response.json()["authorizationFailureReason"] == ""
     assert State.runs == []
 
 
