@@ -121,3 +121,22 @@ def set_current_context(context: ArcContext | None) -> contextvars.Token[ArcCont
 
 def reset_current_context(token: contextvars.Token[ArcContext | None]) -> None:
     _current.reset(token)
+
+
+_command: contextvars.ContextVar[Any] = contextvars.ContextVar("cratis_arc_command", default=None)
+
+
+def current_command_context() -> Any:
+    """The ``CommandContext`` of the command running on this task, or ``None``.
+
+    ``None`` while a query runs, also a query performed from inside a command handler, and after the command ends.
+    """
+    return _command.get()
+
+
+def set_current_command_context(command_context: Any) -> contextvars.Token[Any]:
+    return _command.set(command_context)
+
+
+def reset_current_command_context(token: contextvars.Token[Any]) -> None:
+    _command.reset(token)

@@ -25,8 +25,8 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
-from cratis_arc import ArcContext, CommandResult, Services
-from cratis_arc.context import is_default_tenant
+from cratis_arc import ArcContext, Services
+from cratis_arc.context import current_command_context, is_default_tenant
 from cratis_arc.event_model.contributions import add_contributor
 from cratis_arc.rehearsals import PRODUCTION, Rehearsal, RehearsalContext, RehearsalTrust
 from cratis_arc.rehearsals.resolution import detached_context, rehearsal_of
@@ -48,9 +48,6 @@ if TYPE_CHECKING:
 __all__ = ["Chronicle", "ClientEventStores", "EventStoreProvider", "artifacts_of"]
 
 logger = logging.getLogger("cratis_arc_chronicle")
-
-COMMAND_CONTEXT_ITEM = "cratis_arc_chronicle.command"
-"""Where the command being executed is kept in ``ArcContext.items``, for read model injection."""
 
 
 class EventStoreProvider(Protocol):
@@ -156,7 +153,6 @@ class Chronicle:
             self.event_store = arc.name
         arc.features["chronicle"] = self
         arc.add_response_handler(EventsResponseHandler(self))
-        arc.add_command_filter(self._remember_command)
         arc.services.add_resolver(lambda annotation, context: resolve(self, annotation, context))
         add_contributor(arc, contributor(self.packages))
         arc.on_startup(self.start)
@@ -333,10 +329,6 @@ class Chronicle:
             logger.warning("Chronicle is unavailable: %s", error)
             raise UnresolvedDependencyError(ChronicleClient) from error
 
-    async def _remember_command(self, command_context: CommandContext) -> CommandResult | None:
-        command_context.context.items[COMMAND_CONTEXT_ITEM] = command_context
-        return None
-
 
 def default_namespace_for_tenant(tenant_id: str) -> str:
     """The default tenant uses Chronicle's default namespace; any other tenant a namespace of its own name."""
@@ -344,6 +336,10 @@ def default_namespace_for_tenant(tenant_id: str) -> str:
 
 
 def current_command(context: ArcContext) -> CommandContext | None:
-    """The command ``context`` is executing, when it executes one."""
-    value: Any = context.items.get(COMMAND_CONTEXT_ITEM)
-    return value if isinstance(value, CommandContext) else None
+    """The command ``context`` is executing right now, when it executes one.
+
+    ``None`` while a query runs, also a query performed with the command's context from inside its handler, and after
+    the command ends.
+    """
+    value: Any = current_command_context()
+    return value if isinstance(value, CommandContext) and value.context is context else None

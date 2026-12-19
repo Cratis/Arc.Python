@@ -18,7 +18,14 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from .context import ArcContext, QueryContext, reset_current_context, set_current_context
+from .context import (
+    ArcContext,
+    QueryContext,
+    reset_current_command_context,
+    reset_current_context,
+    set_current_command_context,
+    set_current_context,
+)
 from .descriptors import CommandDescriptor, QueryDescriptor
 from .observable import Observable, as_observable
 from .responses import CommandContext, is_handled_type
@@ -125,6 +132,7 @@ class CommandPipeline:
         self, descriptor: CommandDescriptor, payload: Any, context: ArcContext, *, validate_only: bool = False
     ) -> CommandResult:
         token = set_current_context(context)
+        command_token = set_current_command_context(None)
         result = CommandResult(correlation_id=context.correlation_id)
         try:
             return await self._execute(descriptor, payload, context, result, validate_only)
@@ -142,6 +150,7 @@ class CommandPipeline:
             result.response = None
             return result
         finally:
+            reset_current_command_context(command_token)
             reset_current_context(token)
 
     async def _execute(
@@ -159,6 +168,8 @@ class CommandPipeline:
             return result
 
         command_context = CommandContext(command=None, descriptor=descriptor, context=context)
+        # Reset by execute when the command ends, so it never outlives the command.
+        set_current_command_context(command_context)
         for command_filter in self.arc.command_filters:
             outcome = await command_filter(command_context)
             if outcome is not None:
@@ -377,6 +388,8 @@ class QueryPipeline:
         self, descriptor: QueryDescriptor, arguments: dict[str, Any], context: ArcContext
     ) -> QueryExecution:
         token = set_current_context(context)
+        # A query is never a command, also when it is performed from inside a command handler.
+        command_token = set_current_command_context(None)
         result = QueryResult(correlation_id=context.correlation_id)
         execution = QueryExecution(result=result, context=context, descriptor=descriptor)
         if context.query is None:
@@ -443,6 +456,7 @@ class QueryPipeline:
             result.exception_stack_trace = stack
             return execution
         finally:
+            reset_current_command_context(command_token)
             reset_current_context(token)
 
 

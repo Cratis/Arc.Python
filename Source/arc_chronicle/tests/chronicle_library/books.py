@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
-from cratis_arc import Result, ValidationResult, command, concept, query, read_model
+from cratis_arc import ArcContext, Result, ValidationResult, command, concept, query, read_model
 from cratis_arc.rehearsals import current_rehearsal
 from cratis_arc_chronicle import ForEventSource, Schedule
 from cratis_chronicle import (
@@ -174,6 +175,27 @@ class BorrowTextKeyedBook(BaseModel):
 
     def handle(self, loans: BookLoans | None) -> BookBorrowed:
         return BookBorrowed(borrower="someone")
+
+
+@read_model
+class LoanPeek(BaseModel):
+    """What a query saw of ``BookLoans``: a query never gets a command's read model."""
+
+    saw_loans: bool
+
+    @query
+    async def peek(loans: BookLoans | None = None) -> list[LoanPeek]:
+        return [LoanPeek(saw_loans=loans is not None)]
+
+
+@command
+class PeekAtLoansWhileBorrowing(BaseModel):
+    """Performs a query with its own context from inside its handler and answers with what the query returned."""
+
+    book_id: BookId | None = Field(default=None, json_schema_extra={"key": True})
+
+    async def handle(self, context: ArcContext) -> Any:
+        return await context.arc.perform(LoanPeek.peek, context)
 
 
 @command

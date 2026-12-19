@@ -10,7 +10,8 @@
   the instance for the command's event source id, read from the tenant's namespace. Annotate it ``Book | None`` and
   reject the command when it is ``None``; a non-optional read model that does not exist fails the command with
   ``dependencyUnavailable``. A command without a key (missing or blank) fails with ``dependencyUnavailable`` even when
-  the read model is optional.
+  the read model is optional. Only while the command runs: a query performed from inside its handler, even with the
+  command's context, does not get the command's read model.
 """
 
 from __future__ import annotations

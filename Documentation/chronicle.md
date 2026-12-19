@@ -120,7 +120,9 @@ A command handler, a validator, a `validate` method or `provide` can take a read
 (or one declared with Chronicle's `@read_model`): the instance for the command's event source id, read from the
 tenant's namespace. Declare it optional (`BookLoans | None`) and reject the command when it is `None`; a required read
 model that does not exist fails the command with `dependencyUnavailable`. A command without a key (missing or blank)
-fails with `dependencyUnavailable` even when the read model is optional, because nothing could be read.
+fails with `dependencyUnavailable` even when the read model is optional, because nothing could be read. This applies
+only while the command runs (`provide`, validators and the handler); a query performed from inside the handler,
+even with the command's context, does not get the command's read model.
 
 Commands and queries can also take `cratis_chronicle.EventStore`, `cratis_chronicle.EventSequence` (the event log),
 `cratis_chronicle.read_models.ReadModels`, scoped to the tenant's namespace, or `cratis_arc_chronicle.Branches`:
