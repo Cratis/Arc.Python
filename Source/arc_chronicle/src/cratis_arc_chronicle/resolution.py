@@ -9,7 +9,8 @@
 * A read model class built by a reducer or projection (or declared with Chronicle's ``@read_model``), in a command:
   the instance for the command's event source id, read from the tenant's namespace. Annotate it ``Book | None`` and
   reject the command when it is ``None``; a non-optional read model that does not exist fails the command with
-  ``dependencyUnavailable``.
+  ``dependencyUnavailable``. A command without a key (missing or blank) fails with ``dependencyUnavailable`` even when
+  the read model is optional.
 """
 
 from __future__ import annotations
@@ -88,13 +89,14 @@ def resolve(chronicle: Chronicle, annotation: Any, context: ArcContext) -> Any:
     key = event_source_id_for(command_context.command, command_context.descriptor)
 
     async def fetch() -> Any:
+        if key is None or not key.strip():
+            # Nothing can be read without the command's own key, so even an optional read model refuses the command
+            # instead of standing in for a read that never happened.
+            raise ReadModelInstanceNotFoundError(read_model, None)
         cache: dict[tuple[type, str | None], Any] = context.items.setdefault(_READ_MODEL_CACHE, {})
         if (read_model, key) not in cache:
-            instance = None
-            if key is not None:
-                store = await chronicle.event_store_for(context)
-                instance = await store.read_models.get_instance_by_key(read_model, key)
-            cache[(read_model, key)] = instance
+            store = await chronicle.event_store_for(context)
+            cache[(read_model, key)] = await store.read_models.get_instance_by_key(read_model, key)
         instance = cache[(read_model, key)]
         if instance is None and not optional:
             raise ReadModelInstanceNotFoundError(read_model, key)
