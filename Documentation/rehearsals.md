@@ -135,8 +135,12 @@ arc = Arc("Harbor", options=ArcOptions(switching=SwitchingOptions(allow_rehearsa
 | --- | --- | --- |
 | `allow_tenant_switching` | `False` | Callers may switch between the tenants they belong to; reported by `/.cratis/me` |
 | `allow_rehearsal_switching` | `False` | Callers may select a declared rehearsal: the application lock |
+| `rehearsal_roles` | none | Deprecated. A comma-separated string or a list of roles. Outside Development, a caller that passes the lock and the rehearsal's gates must also hold one of them. It only narrows: it never opens a rehearsal |
+| `override_permission`, `override_roles` | `none`, none | Deprecated and ignored. They grant nothing; Arc logs one startup warning when either is set |
 
-Who may select each rehearsal, and who may override availability inside it, is declared on the rehearsal.
+Who may select each rehearsal, and who may override availability inside it, is declared on the rehearsal. Declare it there (`available_for`, `authorize`) rather than with `rehearsal_roles`.
+
+`rehearsal_roles` binds from configuration like the other settings (`RehearsalRoles`, or `Switching__RehearsalRoles` in the environment). Entries are trimmed and blank ones dropped; when none remain the setting adds no requirement. A caller refused by the roles gets `forbidden`, and the rehearsal is left out of what `/.cratis/rehearsals/selectable` lists. A Development host ignores the roles. Applications that still configure `rehearsal_roles` are restricted again, as they were before 1.4.0: callers without a configured role are refused.
 
 ## Who may select a rehearsal
 
@@ -146,6 +150,7 @@ Selecting a rehearsal is gated the way commands and queries are: availability fi
 2. Behind AuthProxy, its operator lock is open.
 3. The rehearsal is available to the caller: `available_for` and `available`.
 4. The caller satisfies the rehearsal's policy: `authorize`.
+5. When the deprecated `rehearsal_roles` is set, the caller holds one of the roles. This only narrows.
 
 The caller's audiences are evaluated as in production: tenant, user and system grants only. Neither the rehearsal's own `grants` nor audiences granted at the rehearsal level count, so a rehearsal cannot grant access to itself. Availability needs the [availability extension](availability.md); without it, a rehearsal that is available for audiences is available to nobody.
 

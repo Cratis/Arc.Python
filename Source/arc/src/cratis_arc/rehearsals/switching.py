@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -57,10 +57,42 @@ class SwitchingOptions:
     Args:
         allow_tenant_switching: Callers may switch between the tenants they belong to.
         allow_rehearsal_switching: Callers may select a declared rehearsal (the application lock).
+        rehearsal_roles: Deprecated: declare who may select a rehearsal on the rehearsal (availability/authorize).
+            A comma-separated string or a list. Outside Development, a caller that passes the application lock and the
+            rehearsal's own gates must also hold one of these roles. The roles only narrow, they never open a rehearsal.
+        override_permission: Deprecated and ignored: it grants nothing, and a startup warning says so when it is set.
+            Declare overrides on the rehearsal instead.
+        override_roles: Deprecated and ignored: it grants nothing, and a startup warning says so when it is set.
+            Declare overrides on the rehearsal instead.
     """
 
     allow_tenant_switching: bool = False
     allow_rehearsal_switching: bool = False
+    rehearsal_roles: Sequence[str] | str = ()
+    override_permission: OverridePermission | str = OverridePermission.NONE
+    override_roles: Sequence[str] | str = ()
+
+
+def _roles(value: Sequence[str] | str) -> tuple[str, ...]:
+    """The roles of a setting: a string splits on ``,``; entries are trimmed and blanks dropped."""
+    entries = value.split(",") if isinstance(value, str) else value
+    return tuple(role.strip() for role in entries if isinstance(role, str) and role.strip())
+
+
+def _rehearsal_roles(options: SwitchingOptions) -> tuple[str, ...]:
+    return _roles(options.rehearsal_roles)
+
+
+def warn_about_ignored_override_settings(options: SwitchingOptions) -> None:
+    """Log once when the deprecated override settings are set: they are accepted but grant nothing."""
+    permission = options.override_permission
+    text = permission.value if isinstance(permission, OverridePermission) else str(permission or "none").strip().lower()
+    parsed = OverridePermission.parse(text)
+    unreadable = parsed is OverridePermission.NONE and text != "none"
+    if parsed is not OverridePermission.NONE or unreadable or _roles(options.override_roles):
+        logger.warning("Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead")
+        if unreadable:
+            logger.warning("The rehearsal override permission '%s' could not be read; it is ignored", permission)
 
 
 @runtime_checkable
@@ -162,7 +194,9 @@ class GatesSwitchingPolicy:
 async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> RehearsalRefusal | None:
     """Why the caller may not select ``rehearsal``, or ``None`` when it may.
 
-    The application lock is checked first, except on a Development host, which is always open.
+    The application lock is checked first, except on a Development host, which is always open. Then the policy decides.
+    Outside Development, the configured ``rehearsal_roles`` narrow what the policy accepted: the caller must hold one of
+    them. They never open a rehearsal the policy refused.
     """
     from .resolution import RehearsalRefusal
 
@@ -170,6 +204,9 @@ async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> Re
         return RehearsalRefusal.SWITCHING_NOT_ALLOWED
     access = await _await(arc.switching_policy.access_to(context, rehearsal))
     if access is RehearsalAccess.SELECTABLE:
+        roles = () if arc.options.is_development else _rehearsal_roles(arc.options.switching)
+        if roles and not any(context.principal.is_in_role(role) for role in roles):
+            return RehearsalRefusal.NOT_PERMITTED
         return None
     return RehearsalRefusal.NOT_AVAILABLE if access is RehearsalAccess.NOT_AVAILABLE else RehearsalRefusal.NOT_PERMITTED
 

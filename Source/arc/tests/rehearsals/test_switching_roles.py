@@ -31,10 +31,10 @@ def test_a_caller_holding_no_configured_role_is_refused_and_not_listed() -> None
     arc, audit = make(allow_rehearsal_switching=True, rehearsal_roles=["Ops"])
     client = TestClient(arc.asgi())
     response = call(client, "Staging", **principal("Lead"))
-    assert (response.status_code, response.json()) == (403, {"refusal": "not-permitted"})
-    assert audit.records[-1].refusal == "not-permitted"
+    assert (response.status_code, response.json()) == (403, {"refusal": "forbidden"})
+    assert audit.records[-1].refusal == "forbidden"
     confirmed = refusal_of(client, "Lead")
-    assert confirmed["rehearsals"] == [] and confirmed["refusal"] == "not-permitted"
+    assert confirmed["rehearsals"] == [] and confirmed["refusal"] == "forbidden"
     listing = client.get(SELECTABLE, params={"purpose": "revalidate"}, headers=principal("Lead")).json()
     assert listing["rehearsals"] == []
 
