@@ -56,7 +56,7 @@ from .rehearsals.switching import (
     GatesSwitchingPolicy,
     SwitchingOptions,
     SwitchingPolicy,
-    warn_about_ignored_override_settings,
+    validate_switching_options,
 )
 from .responses import ResponseValueHandler
 from .role import Role, RoleDeclaration, role_name
@@ -563,7 +563,7 @@ class Arc:
             problem = OnBehalfOfSigningKeys.of(on_behalf_of).problem
             if problem is not None:
                 logger.error("On-behalf forwarding is misconfigured and refuses every forward: %s", problem)
-        warn_about_ignored_override_settings(self.options.switching)
+        validate_switching_options(self.options.switching)
         client_certificate = self.options.forwarded_identity_client_certificate
         validate_client_certificate_options(client_certificate)
         if client_certificate is not None and client_certificate.required:

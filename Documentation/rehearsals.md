@@ -140,7 +140,7 @@ arc = Arc("Harbor", options=ArcOptions(switching=SwitchingOptions(allow_rehearsa
 
 Who may select each rehearsal, and who may override availability inside it, is declared on the rehearsal. Declare it there (`available_for`, `authorize`) rather than with `rehearsal_roles`.
 
-`rehearsal_roles` binds from configuration like the other settings (`RehearsalRoles`, or `Switching__RehearsalRoles` in the environment). Entries are trimmed and blank ones dropped; when none remain the setting adds no requirement. A caller refused by the roles gets `forbidden`, and the rehearsal is left out of what `/.cratis/rehearsals/selectable` lists. A Development host ignores the roles. Applications that still configure `rehearsal_roles` are restricted again, as they were before 1.4.0: callers without a configured role are refused.
+`rehearsal_roles` binds from configuration like the other settings (`RehearsalRoles`, or `Switching__RehearsalRoles` in the environment). Entries are trimmed and blank ones dropped; when none remain, or the value is `null`, the setting adds no requirement. A `rehearsal_roles` that is neither a string nor a list of strings stops the application at startup (`InvalidSwitchingConfiguration`) rather than being dropped. A caller refused by the roles gets `forbidden`, and the rehearsal is left out of what `/.cratis/rehearsals/selectable` lists. A Development host ignores the roles. Applications that still configure `rehearsal_roles` are restricted again, as they were before 1.4.0: callers without a configured role are refused.
 
 ## Who may select a rehearsal
 

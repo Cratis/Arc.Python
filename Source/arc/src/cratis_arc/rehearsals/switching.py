@@ -29,6 +29,7 @@ __all__ = [
     "NOT_ALLOWED",
     "SELECTABLE",
     "GatesSwitchingPolicy",
+    "InvalidSwitchingConfiguration",
     "SelectableRehearsals",
     "SwitchingOptions",
     "SwitchingPolicy",
@@ -68,31 +69,62 @@ class SwitchingOptions:
 
     allow_tenant_switching: bool = False
     allow_rehearsal_switching: bool = False
-    rehearsal_roles: Sequence[str] | str = ()
-    override_permission: OverridePermission | str = OverridePermission.NONE
-    override_roles: Sequence[str] | str = ()
+    rehearsal_roles: Sequence[str] | str | None = ()
+    override_permission: OverridePermission | str | None = OverridePermission.NONE
+    override_roles: Sequence[str] | str | None = ()
 
 
-def _roles(value: Sequence[str] | str) -> tuple[str, ...]:
-    """The roles of a setting: a string splits on ``,``; entries are trimmed and blanks dropped."""
-    entries = value.split(",") if isinstance(value, str) else value
-    return tuple(role.strip() for role in entries if isinstance(role, str) and role.strip())
+class InvalidSwitchingConfiguration(ValueError):
+    """The switching settings cannot be used. ``rehearsal_roles`` restricts who may select a rehearsal, so a value that
+    cannot be read stops the application instead of being dropped."""
+
+
+def _read_roles(value: object) -> tuple[tuple[str, ...], bool]:
+    """The roles of a setting and whether the value was malformed. ``None`` is unset; a string splits on ``,``;
+    entries are trimmed and blanks dropped. Anything that is not a string or a list of strings is malformed."""
+    if value is None:
+        return (), False
+    if isinstance(value, str):
+        entries: Sequence[object] = value.split(",")
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        entries = list(value)
+    else:
+        return (), True
+    malformed = any(not isinstance(entry, str) for entry in entries)
+    return tuple(r.strip() for r in entries if isinstance(r, str) and r.strip()), malformed
 
 
 def _rehearsal_roles(options: SwitchingOptions) -> tuple[str, ...]:
-    return _roles(options.rehearsal_roles)
+    roles, malformed = _read_roles(options.rehearsal_roles)
+    if malformed:
+        raise InvalidSwitchingConfiguration(
+            "switching.rehearsal_roles must be a comma-separated string or a list of strings, "
+            f"got {options.rehearsal_roles!r}"
+        )
+    return roles
 
 
-def warn_about_ignored_override_settings(options: SwitchingOptions) -> None:
-    """Log once when the deprecated override settings are set: they are accepted but grant nothing."""
+def validate_switching_options(options: SwitchingOptions) -> None:
+    """Refuse a ``rehearsal_roles`` that cannot be read, then warn once when the deprecated override settings are set:
+    they are accepted but grant nothing."""
+    _rehearsal_roles(options)
     permission = options.override_permission
-    text = permission.value if isinstance(permission, OverridePermission) else str(permission or "none").strip().lower()
-    parsed = OverridePermission.parse(text)
-    unreadable = parsed is OverridePermission.NONE and text != "none"
-    if parsed is not OverridePermission.NONE or unreadable or _roles(options.override_roles):
-        logger.warning("Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead")
+    unreadable = False
+    if permission is None or isinstance(permission, OverridePermission):
+        set_permission = permission is not None and permission is not OverridePermission.NONE
+    elif isinstance(permission, str):
+        text = permission.strip().lower()
+        set_permission = text not in ("", "none")
+        unreadable = set_permission and OverridePermission.parse(text) is OverridePermission.NONE
+    else:
+        set_permission = unreadable = True
+    roles, malformed_roles = _read_roles(options.override_roles)
+    if set_permission or roles or malformed_roles:
+        message = "Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead"
         if unreadable:
-            logger.warning("The rehearsal override permission '%s' could not be read; it is ignored", permission)
+            logger.warning("%s (the override permission %r could not be read)", message, permission)
+        else:
+            logger.warning(message)
 
 
 @runtime_checkable
