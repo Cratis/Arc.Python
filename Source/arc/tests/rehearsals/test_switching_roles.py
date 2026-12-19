@@ -6,11 +6,12 @@ from typing import Any
 
 import pytest
 from cratis_arc import Principal
+from cratis_arc.forwarded_identity_v2 import InvalidForwardedIdentityV2Configuration
 from cratis_arc.rehearsals import OverridePermission, SwitchingOptions, bind_options, resolve_rehearsal
 from cratis_arc.rehearsals.switching import InvalidSwitchingConfiguration
 from starlette.testclient import TestClient
 
-from .test_rehearsals import call, make, principal
+from .test_rehearsals import call, make, principal, with_identity
 
 SELECTABLE = "/.cratis/rehearsals/selectable"
 WARNING = "Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead"
@@ -95,27 +96,52 @@ def test_unset_override_settings_do_not_warn(caplog: pytest.LogCaptureFixture) -
     assert WARNING not in [r.getMessage() for r in caplog.records]
 
 
-def test_null_settings_are_unset(caplog: pytest.LogCaptureFixture) -> None:
-    section = {"RehearsalRoles": None, "OverrideRoles": None, "OverridePermission": None}
-    options = bind_options(SwitchingOptions, {"AllowRehearsalSwitching": True, **section})
-    arc, _ = make(allow_rehearsal_switching=True)
-    arc.options.switching = options
+def test_a_null_rehearsal_roles_is_unset() -> None:
+    arc, _ = make(allow_rehearsal_switching=True, rehearsal_roles=None)
+    client = with_identity(arc)
+    assert call(client, "Staging", **principal("Lead")).status_code == 200
+    assert refusal_of(client, "Lead")["rehearsals"] == ["Staging"]
+    me = client.get("/.cratis/me", headers=principal("Lead"))
+    assert me.status_code == 200 and me.json()["switching"]["rehearsal"] == "selectable"
+
+
+@pytest.mark.parametrize("setting", ["override_roles", "override_permission"])
+def test_a_null_override_setting_is_unset_and_does_not_warn(setting: str, caplog: pytest.LogCaptureFixture) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, **{setting: None})
     with caplog.at_level(logging.WARNING):
         arc.build()
     assert WARNING not in [r.getMessage() for r in caplog.records]
-    client = TestClient(arc.asgi())
-    assert call(client, "Staging", **principal("Lead")).status_code == 200
-    assert refusal_of(client, "Lead")["rehearsals"] == ["Staging"]
+    assert call(TestClient(arc.asgi()), "Staging", **principal("Lead")).status_code == 200
 
 
-@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Ops", 3], ["Ops", None]])
+def test_null_settings_bind_as_unset() -> None:
+    section = {"RehearsalRoles": None, "OverrideRoles": None, "OverridePermission": None}
+    options = bind_options(SwitchingOptions, {"AllowRehearsalSwitching": True, **section})
+    assert (options.rehearsal_roles, options.override_roles, options.override_permission) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        5,
+        {"a": "b"},
+        ["Ops", 3],
+        ["Ops", None],
+        set(),
+        {"Ops"},
+        frozenset({" "}),
+        b"Ops",
+        bytearray(b"Ops"),
+        memoryview(b"x"),
+    ],
+)
 def test_malformed_rehearsal_roles_are_refused_at_build(value: Any) -> None:
     arc, _ = make(allow_rehearsal_switching=True, rehearsal_roles=value)
     with pytest.raises(InvalidSwitchingConfiguration):
         arc.build()
 
 
-@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Lead", 3]])
+@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Lead", 3], set(), b"Lead"])
 def test_malformed_override_roles_grant_nothing_and_do_not_stop_the_build(value: Any) -> None:
     arc, _ = make(allow_rehearsal_switching=True, override_roles=value)
     arc.build()
@@ -139,3 +165,31 @@ def test_an_empty_or_none_override_permission_is_unset(value: str, caplog: pytes
     with caplog.at_level(logging.WARNING, logger="cratis_arc.rehearsals"):
         arc.build()
     assert [r for r in caplog.records if "override" in r.getMessage().lower()] == []
+
+
+@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Ops", 3], {"Ops"}, b"Ops"])
+def test_roles_made_malformed_after_the_build_refuse_every_selection(value: Any) -> None:
+    arc, _ = make(allow_rehearsal_switching=True)
+    client = with_identity(arc)
+    assert call(client, "Staging", **principal("Lead")).status_code == 200
+    arc.options.switching.rehearsal_roles = value
+    response = call(client, "Staging", **principal("Lead", "Ops"))
+    assert (response.status_code, response.json()) == (403, {"refusal": "forbidden"})
+    confirmed = refusal_of(client, "Lead", "Ops")
+    assert confirmed["rehearsals"] == [] and confirmed["refusal"] == "forbidden"
+    listing = client.get(SELECTABLE, params={"purpose": "revalidate"}, headers=principal("Lead", "Ops"))
+    assert (listing.status_code, listing.json()["rehearsals"]) == (200, [])
+    me = client.get("/.cratis/me", headers=principal("Lead", "Ops"))
+    assert me.status_code == 200 and me.json()["switching"]["rehearsal"] == "not-allowed"
+
+
+def test_a_build_that_fails_later_and_is_retried_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, override_permission="widen")
+    arc.options.forwarded_identity_v2 = object()  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(InvalidForwardedIdentityV2Configuration):
+            arc.build()
+        arc.options.forwarded_identity_v2 = None
+        arc.build()
+        arc.build()
+    assert [r.getMessage() for r in caplog.records].count(WARNING) == 1
