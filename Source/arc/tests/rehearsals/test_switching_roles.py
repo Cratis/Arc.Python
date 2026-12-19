@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from cratis_arc import Principal
 from cratis_arc.rehearsals import OverridePermission, SwitchingOptions, bind_options, resolve_rehearsal
+from cratis_arc.rehearsals.switching import InvalidSwitchingConfiguration
 from starlette.testclient import TestClient
 
 from .test_rehearsals import call, make, principal
@@ -92,3 +93,49 @@ def test_unset_override_settings_do_not_warn(caplog: pytest.LogCaptureFixture) -
     with caplog.at_level(logging.WARNING):
         arc.build()
     assert WARNING not in [r.getMessage() for r in caplog.records]
+
+
+def test_null_settings_are_unset(caplog: pytest.LogCaptureFixture) -> None:
+    section = {"RehearsalRoles": None, "OverrideRoles": None, "OverridePermission": None}
+    options = bind_options(SwitchingOptions, {"AllowRehearsalSwitching": True, **section})
+    arc, _ = make(allow_rehearsal_switching=True)
+    arc.options.switching = options
+    with caplog.at_level(logging.WARNING):
+        arc.build()
+    assert WARNING not in [r.getMessage() for r in caplog.records]
+    client = TestClient(arc.asgi())
+    assert call(client, "Staging", **principal("Lead")).status_code == 200
+    assert refusal_of(client, "Lead")["rehearsals"] == ["Staging"]
+
+
+@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Ops", 3], ["Ops", None]])
+def test_malformed_rehearsal_roles_are_refused_at_build(value: Any) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, rehearsal_roles=value)
+    with pytest.raises(InvalidSwitchingConfiguration):
+        arc.build()
+
+
+@pytest.mark.parametrize("value", [5, {"a": "b"}, ["Lead", 3]])
+def test_malformed_override_roles_grant_nothing_and_do_not_stop_the_build(value: Any) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, override_roles=value)
+    arc.build()
+    assert call(TestClient(arc.asgi()), "Staging", **principal("Lead")).status_code == 200
+
+
+@pytest.mark.parametrize("value", ["sideways", 7])
+def test_an_unreadable_override_permission_is_reported_in_one_warning(
+    value: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, override_permission=value)
+    with caplog.at_level(logging.WARNING, logger="cratis_arc.rehearsals"):
+        arc.build()
+        arc.build()
+    assert len([r for r in caplog.records if "override" in r.getMessage().lower()]) == 1
+
+
+@pytest.mark.parametrize("value", ["", "  ", "none", "None"])
+def test_an_empty_or_none_override_permission_is_unset(value: str, caplog: pytest.LogCaptureFixture) -> None:
+    arc, _ = make(allow_rehearsal_switching=True, override_permission=value)
+    with caplog.at_level(logging.WARNING, logger="cratis_arc.rehearsals"):
+        arc.build()
+    assert [r for r in caplog.records if "override" in r.getMessage().lower()] == []
