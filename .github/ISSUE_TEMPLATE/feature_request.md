@@ -1,19 +1,24 @@
 ---
 name: Feature request
-about: Suggest an idea for Arc for Python
+about: Suggest an idea or improvement for Chronicle
 title: ''
-labels: 'kind/enhancement'
+labels: 'kind/feature'
 assignees: ''
 ---
 
-## Problem
+## Problem / motivation
 
-What are you trying to do, and what gets in the way?
+A clear and concise description of the problem this feature would solve, or the motivation behind the request.
+For example: "I often run into a situation where..."
 
 ## Proposed solution
 
-What would you like Arc for Python to do?
+A clear and concise description of what you would like to happen.
 
 ## Alternatives considered
 
-Anything you tried or thought about instead.
+A description of any alternative solutions or features you have considered, and why the proposed solution is preferred.
+
+## Additional context
+
+Add any other context, mockups, or examples about the feature request here.

@@ -26,11 +26,9 @@ A clear and concise description of what actually happens.
 
 ## Environment
 
-- OS: [e.g. Ubuntu 22.04, macOS 14]
-- Python: [e.g. 3.13]
-- Phoenix and LiveView, if used: [e.g. 1.8 / 1.1]
-- cratis_arc version: [e.g. 0.1.0]
-- Chronicle kernel version: [e.g. 19.x.x]
+- OS: [e.g. Windows 11, Ubuntu 22.04, macOS 14]
+- .NET version: [e.g. 8.0.x]
+- Chronicle version: [e.g. 9.x.x]
 
 ## Additional context
 
