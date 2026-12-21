@@ -11,12 +11,12 @@ Run it over your source, for example in CI or a pre-commit hook::
     python -m cratis_arc_mongodb.read_model_writes src
 
 The check reads the source without importing it. A class is Chronicle-backed when it is decorated with
-``read_model`` from ``cratis_chronicle``, or is the model named by ``@projection(Model)`` or ``@reducer(Model)``
-anywhere in the scanned files. A write is a call of a write method on a ``Collection[Model]`` parameter, annotated
-variable or attribute of the same class (also ``Collection[Model] | None``), on ``MongoDB.collection(Model)``, on
-``through(overlay)`` of one of them, or on the driver collection that ``get()`` returns for them, inline or bound to a
-name. A name follows its latest binding in the source. A call with ``# noqa: ARCCHR0041`` on any of its lines is
-skipped.
+``read_model``, ``model_bound`` or ``from_event`` from ``cratis_chronicle``, or is the model named by
+``@projection(Model)`` or ``@reducer(Model)`` anywhere in the scanned files. A write is a call of a write method on a
+``Collection[Model]`` parameter, annotated variable or attribute of the same class (also ``Collection[Model] | None``),
+on ``MongoDB.collection(Model)``, on ``through(overlay)`` of one of them, or on the driver collection that ``get()``
+returns for them, inline or bound to a name. A name follows its latest binding on each branch of an ``if`` statement.
+A call with ``# noqa: ARCCHR0041`` on any of its lines is skipped.
 
 A path that does not exist exits with 2. A file that cannot be read or parsed is reported and fails the check unless
 ``--warn`` is given.
@@ -57,7 +57,8 @@ DRIVER_WRITES = frozenset(
 
 _CHRONICLE_PACKAGE = "cratis_chronicle"
 _MONGODB_PACKAGE = "cratis_arc_mongodb"
-_BACKING = frozenset({"projection", "reducer"})
+_CLASS_BACKING = frozenset({"read_model", "model_bound", "from_event"})
+_TARGET_BACKING = frozenset({"projection", "reducer"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,28 +82,27 @@ class _Imports:
     """The names a module binds from the packages the check recognizes."""
 
     def __init__(self, tree: ast.Module) -> None:
-        self.names: dict[str, tuple[str, str]] = {}
-        self.modules: dict[str, str] = {}
+        self.paths: dict[str, str] = {}
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                 for alias in node.names:
-                    self.names[alias.asname or alias.name] = (node.module, alias.name)
+                    self.paths[alias.asname or alias.name] = f"{node.module}.{alias.name}"
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    self.modules[alias.asname or alias.name.split(".")[0]] = alias.name
+                    root = alias.name.split(".", 1)[0]
+                    self.paths[alias.asname or root] = alias.name if alias.asname else root
 
-    def resolves(self, node: ast.expr, package: str, name: str) -> bool:
-        """Whether an expression names ``name`` from ``package`` or one of its submodules."""
-        if isinstance(node, ast.Name):
-            module, original = self.names.get(node.id, ("", ""))
-            return original == name and _within(module, package)
-        if isinstance(node, ast.Attribute) and node.attr == name and isinstance(node.value, ast.Name):
-            return _within(self.modules.get(node.value.id, ""), package)
-        return False
-
-
-def _within(module: str, package: str) -> bool:
-    return module == package or module.startswith(package + ".")
+    def name_from(self, node: ast.expr, package: str) -> str | None:
+        """The original name of an expression imported from ``package`` or one of its submodules."""
+        attributes: list[str] = []
+        while isinstance(node, ast.Attribute):
+            attributes.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name) or node.id not in self.paths:
+            return None
+        path = ".".join([self.paths[node.id], *reversed(attributes)])
+        module, _, name = path.rpartition(".")
+        return name if module == package or module.startswith(package + ".") else None
 
 
 def _class_name(node: ast.expr | None) -> str | None:
@@ -147,7 +147,7 @@ def _parse(path: Path) -> tuple[str, ast.Module] | Unchecked:
 
 
 def backed_models(trees: Iterable[ast.Module]) -> frozenset[str]:
-    """The names of the classes Chronicle builds, from ``read_model`` decorators and projection and reducer targets."""
+    """The names of the classes Chronicle builds, from model decorators and projection and reducer targets."""
     backed: set[str] = set()
     for tree in trees:
         imports = _Imports(tree)
@@ -157,9 +157,10 @@ def backed_models(trees: Iterable[ast.Module]) -> frozenset[str]:
             for decorator in node.decorator_list:
                 call = decorator if isinstance(decorator, ast.Call) else None
                 target = call.func if call else decorator
-                if imports.resolves(target, _CHRONICLE_PACKAGE, "read_model"):
+                name = imports.name_from(target, _CHRONICLE_PACKAGE)
+                if name in _CLASS_BACKING:
                     backed.add(node.name)
-                elif call and any(imports.resolves(target, _CHRONICLE_PACKAGE, name) for name in _BACKING):
+                elif call and name in _TARGET_BACKING:
                     keyword = next((k.value for k in call.keywords if k.arg == "read_model"), None)
                     model = _class_name(call.args[0] if call.args else keyword)
                     if model:
@@ -178,7 +179,7 @@ def _collection_model(annotation: ast.expr | None, imports: _Imports) -> str | N
         return _collection_model(annotation.left, imports) or _collection_model(annotation.right, imports)
     if not isinstance(annotation, ast.Subscript):
         return None
-    if imports.resolves(annotation.value, _MONGODB_PACKAGE, "Collection"):
+    if imports.name_from(annotation.value, _MONGODB_PACKAGE) == "Collection":
         return _class_name(annotation.slice)
     if _class_name(annotation.value) in {"Optional", "Union"}:
         members = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
@@ -218,13 +219,14 @@ def _function_scopes(
             yield from _function_scopes(child, attributes, imports)
 
 
-def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """The nodes of a scope, without those of the functions nested in it."""
-    stack = list(ast.iter_child_nodes(scope))
+def _own_nodes(nodes: Iterable[ast.AST], *, stop_at: tuple[type[ast.AST], ...] = ()) -> Iterator[ast.AST]:
+    """Descend within a scope, without entering nested functions or the specified node types."""
+    stack = list(nodes)
+    boundaries = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, *stop_at)
     while stack:
         node = stack.pop()
         yield node
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+        if not isinstance(node, boundaries):
             stack.extend(ast.iter_child_nodes(node))
 
 
@@ -236,7 +238,7 @@ def _attribute_models(cls: ast.ClassDef, imports: _Imports) -> dict[str, str]:
             if model := _collection_model(statement.annotation, imports):
                 models[statement.target.id] = model
         elif isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
-            for node in _own_nodes(statement):
+            for node in _own_nodes(ast.iter_child_nodes(statement)):
                 if not isinstance(node, ast.AnnAssign):
                     continue
                 target = node.target
@@ -250,30 +252,30 @@ def _attribute_models(cls: ast.ClassDef, imports: _Imports) -> dict[str, str]:
     return models
 
 
-#: What a name holds: the model of the collection, and whether it is the driver collection from ``get()``.
-_Held = tuple[str, bool]
+#: The possible collections a name holds: the model and whether it is the driver collection from ``get()``.
+_Held = frozenset[tuple[str, bool]]
+_Bindings = dict[str, _Held]
 
 
-def _receiver_model(node: ast.expr, local: dict[str, _Held], attributes: dict[str, str]) -> tuple[str | None, bool]:
-    """The model a receiver holds, and whether the receiver is the driver collection from ``get()``."""
+def _receiver_models(node: ast.expr, local: _Bindings, attributes: dict[str, str]) -> _Held:
+    """The possible models a receiver holds, with the corresponding kind of collection."""
     if isinstance(node, ast.Await):
         node = node.value
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and not node.args
-        and node.func.attr == "get"
-    ):
-        model, driver = _receiver_model(node.func.value, local, attributes)
-        return (model, True) if not driver else (None, False)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "through":
-        model, driver = _receiver_model(node.func.value, local, attributes)
-        return (model, False) if not driver else (None, False)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        method = node.func.attr
+        if method == "through" or (method == "get" and not node.args):
+            return frozenset(
+                (model, method == "get")
+                for model, driver in _receiver_models(node.func.value, local, attributes)
+                if not driver
+            )
     if isinstance(node, ast.Name):
-        return local.get(node.id, (None, False))
+        return local.get(node.id, frozenset())
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
-        return attributes.get(node.attr), False
-    return _called_collection_model(node), False
+        model = attributes.get(node.attr)
+    else:
+        model = _called_collection_model(node)
+    return frozenset({(model, False)}) if model else frozenset()
 
 
 def _suppressed(lines: list[str], node: ast.expr) -> bool:
@@ -294,41 +296,66 @@ def _binding(node: ast.AST) -> tuple[str, ast.expr | None, ast.expr | None] | No
     return None
 
 
+def _events(nodes: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Calls, bindings and branches in source order, without descending into the branches yet."""
+    events: list[tuple[int, int, int, ast.AST]] = []
+    for node in _own_nodes(nodes, stop_at=(ast.If,)):
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            # A call inside the value still sees the earlier binding.
+            events.append((node.end_lineno or node.lineno, node.end_col_offset or 0, 1, node))
+        elif isinstance(node, ast.If) or (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            events.append((node.lineno, node.col_offset, 0, node))
+    for _, _, _, node in sorted(events, key=lambda event: event[:3]):
+        yield node
+
+
+def _calls(
+    nodes: Iterable[ast.AST], local: _Bindings, attributes: dict[str, str], imports: _Imports
+) -> Iterator[tuple[ast.Call, str, _Held]]:
+    """Track what each call may receive, updating the local bindings as statements execute."""
+    for node in _events(nodes):
+        if isinstance(node, ast.If):
+            yield from _calls([node.test], local, attributes, imports)
+            body = local.copy()
+            yield from _calls(node.body, body, attributes, imports)
+            yield from _calls(node.orelse, local, attributes, imports)
+            # Both arms start from the same bindings, including an implicit empty else arm.
+            for name, held in body.items():
+                local[name] = local.get(name, frozenset()) | held
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            yield node, node.func.attr, _receiver_models(node.func.value, local, attributes)
+        elif (binding := _binding(node)) is not None:
+            name, annotation, value = binding
+            if model := _collection_model(annotation, imports):
+                local[name] = frozenset({(model, False)})
+            elif value is not None and (held := _receiver_models(value, local, attributes)):
+                local[name] = held
+            else:
+                local.pop(name, None)
+
+
 def check_source(path: Path, tree: ast.Module, backed: frozenset[str], source: str) -> list[Finding]:
     """Find the writes to a backed model in one module."""
     imports = _Imports(tree)
     lines = source.splitlines()
     findings: list[Finding] = []
     for scope, attributes in _scopes(tree, imports):
-        local: dict[str, _Held] = {}
+        local: _Bindings = {}
         if isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
             arguments = scope.args
             for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:
                 if model := _collection_model(argument.annotation, imports):
-                    local[argument.arg] = (model, False)
-        # A binding takes effect where its statement ends, so a call inside its value still sees the earlier one.
-        events: list[tuple[tuple[int, int], int, ast.AST]] = []
-        for node in _own_nodes(scope):
-            if _binding(node) is not None:
-                events.append(((node.end_lineno or node.lineno, node.end_col_offset or 0), 1, node))  # type: ignore[attr-defined]
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                events.append(((node.lineno, node.col_offset), 0, node))
-        for _, _, node in sorted(events, key=lambda event: (event[0], event[1])):
-            if (binding := _binding(node)) is not None:
-                name, annotation, value = binding
-                if model := _collection_model(annotation, imports):
-                    local[name] = (model, False)
-                elif value is not None and (held := _receiver_model(value, local, attributes))[0]:
-                    local[name] = (held[0] or "", held[1])
-                else:
-                    local.pop(name, None)
-                continue
-            assert isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            model, driver = _receiver_model(node.func.value, local, attributes)
-            writes = DRIVER_WRITES if driver else COLLECTION_WRITES
-            if model not in backed or node.func.attr not in writes or _suppressed(lines, node):
-                continue
-            findings.append(Finding(path, node.lineno, node.col_offset + 1, node.func.attr, model or ""))
+                    local[argument.arg] = frozenset({(model, False)})
+        for node, method, held in _calls(ast.iter_child_nodes(scope), local, attributes, imports):
+            models = {
+                model
+                for model, driver in held
+                if model in backed and method in (DRIVER_WRITES if driver else COLLECTION_WRITES)
+            }
+            if models and not _suppressed(lines, node):
+                findings.extend(
+                    Finding(path, node.lineno, node.col_offset + 1, method, model) for model in sorted(models)
+                )
     return findings
 
 

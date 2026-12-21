@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from cratis_arc import Arc, ArcOptions, Principal
 from cratis_arc.forwarded_identity_v2 import InvalidForwardedIdentityV2Configuration
-from cratis_arc.rehearsals import OverridePermission, SwitchingOptions, bind_options, resolve_rehearsal
+from cratis_arc.rehearsals import (
+    OverridePermission,
+    RehearsalRefusal,
+    SwitchingOptions,
+    bind_options,
+    resolve_rehearsal,
+)
 from cratis_arc.rehearsals.switching import InvalidSwitchingConfiguration
 from starlette.testclient import TestClient
 
@@ -39,6 +45,19 @@ def test_a_caller_holding_no_configured_role_is_refused_and_not_listed() -> None
     assert confirmed["rehearsals"] == [] and confirmed["refusal"] == "forbidden"
     listing = client.get(SELECTABLE, params={"purpose": "revalidate"}, headers=principal("Lead")).json()
     assert listing["rehearsals"] == []
+
+
+@pytest.mark.parametrize("roles", [None, 5, ("Ops", 3), "DataOps", {"Ops": True}])
+async def test_missing_or_malformed_principal_roles_refuse_selection(roles: Any) -> None:
+    options = ArcOptions(
+        environment="Production", switching=SwitchingOptions(allow_rehearsal_switching=True, rehearsal_roles="Ops")
+    )
+    arc = Arc(options=options).with_rehearsal("Staging", authorize=lambda: True)
+    context = arc.context(principal=Principal(id="ada", roles=roles, is_authenticated=True))
+
+    resolved = await resolve_rehearsal(arc, ["Staging"], [], context)
+
+    assert resolved.refusal is RehearsalRefusal.NOT_PERMITTED
 
 
 @pytest.mark.parametrize("roles", ["", " , ", (), ["", "  "]])
