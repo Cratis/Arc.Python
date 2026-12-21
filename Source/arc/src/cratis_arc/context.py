@@ -51,7 +51,15 @@ class Principal:
         return self.actor is not None
 
     def is_in_role(self, role: str) -> bool:
-        return role in self.roles
+        """Whether the caller holds an exact role. Malformed role data grants nothing."""
+        roles = self.roles
+        if isinstance(roles, (str, bytes, bytearray, Mapping)):
+            return False
+        try:
+            entries = tuple(roles)
+        except Exception:  # Unreadable roles must not authorize the caller.
+            return False
+        return all(isinstance(entry, str) for entry in entries) and role in entries
 
     def claim(self, claim_type: str) -> str | None:
         for claim in self.claims:
