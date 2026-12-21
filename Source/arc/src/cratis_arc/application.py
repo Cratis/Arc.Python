@@ -19,6 +19,7 @@ from .artifacts import AuthorizationOptions, registered_commands, registered_que
 from .auditing import Audit, LoggingAudit
 from .authentication import AuthenticationHandler, ClaimsTransformation, ForwardedIdentityHandler, RolesProvider
 from .authorization import AuthorizationDecision, AuthorizationSettings, NamespaceAuthorization, authorize_operation
+from .caller_identity import check_caller_identity_names
 from .context import ArcContext, Principal, QueryContext
 from .descriptors import (
     CommandDescriptor,
@@ -52,7 +53,12 @@ from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutc
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
 from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
-from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
+from .rehearsals.switching import (
+    GatesSwitchingPolicy,
+    SwitchingOptions,
+    SwitchingPolicy,
+    validate_switching_options,
+)
 from .responses import ResponseValueHandler
 from .role import Role, RoleDeclaration, role_name
 from .services import Services
@@ -542,6 +548,8 @@ class Arc:
             self.queries.extend(describe_query(f, read_models, routes) for f in functions)
         self.queries.sort(key=lambda q: q.fully_qualified_name)
         self.read_models = sorted(read_models.values(), key=lambda r: r.full_name)
+        for described in self.queries:
+            check_caller_identity_names(described, self.options.tenancy.query_parameter)
 
         if self.identity_provider is None:
             providers = [p for p in registered_identity_providers() if included(p.function)]
@@ -607,6 +615,8 @@ class Arc:
                 )
             )
         _check_routes(self)
+        # Last among the fallible steps, so a build that fails and is retried warns once.
+        validate_switching_options(self.options.switching)
         self._built = True
         if self.options.is_development:
             logger.warning(

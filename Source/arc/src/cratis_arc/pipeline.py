@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
+from .caller_identity import lacks_caller_identity, resolve_caller_identity, without_caller_identity
 from .context import (
     ArcContext,
     QueryContext,
@@ -324,6 +325,8 @@ class QueryExecution:
     observable: Observable[Any] | None = None
     context: ArcContext | None = None
     descriptor: QueryDescriptor | None = None
+    caller_identity_refused: bool = False
+    """Set when the query was refused because the caller lacks the identity it asks for."""
 
     def emission(self, value: Any) -> QueryResult:
         """The query result for one value the stream emitted, with paging and sorting applied."""
@@ -395,8 +398,13 @@ class QueryPipeline:
         execution = QueryExecution(result=result, context=context, descriptor=descriptor)
         if context.query is None:
             context.query = QueryContext()
+        arguments = without_caller_identity(arguments, descriptor.caller_identity)
         context.query.arguments = dict(arguments)
         try:
+            if lacks_caller_identity(descriptor, context.principal):
+                result.is_authorized = False
+                execution.caller_identity_refused = True
+                return execution
             gate = await self.arc.gate(context, descriptor, arguments)
             if gate is not None:
                 _apply_gate(result, gate)
@@ -415,10 +423,20 @@ class QueryPipeline:
                 result.authorization_failure_reason = decision.reason
                 return execution
 
+            injected: dict[str, Any] = {}
+            for caller in descriptor.caller_identity:
+                value = resolve_caller_identity(context.principal, caller.part)
+                if value is None:
+                    result.is_authorized = False
+                    execution.caller_identity_refused = True
+                    return execution
+                injected[caller.name] = value
+
             bound, errors = self.bind_arguments(descriptor, arguments)
             if errors:
                 result.validation_results.extend(errors)
                 return execution
+            bound.update(injected)
             returned = await invoke(descriptor.function, context, provided=bound)
             observable = (
                 as_observable(returned) if descriptor.is_observable or isinstance(returned, Observable) else None

@@ -336,6 +336,7 @@ class _Subscription:
     operation: Operation
     established: asyncio.Event = field(default_factory=asyncio.Event)
     unauthorized: bool = False
+    unauthorized_status: int = 401
 
 
 class _Session:
@@ -585,7 +586,7 @@ class Hubs:
         if subscription is None:
             return Response(status_code=200)
         await subscription.established.wait()
-        return Response(status_code=401 if subscription.unauthorized else 200)
+        return Response(status_code=subscription.unauthorized_status if subscription.unauthorized else 200)
 
     async def _sse_stream(self, request: Request) -> Response:
         context = await self.host.context_or_401(request)
@@ -653,6 +654,8 @@ class Hubs:
             result = execution.result
             if not result.is_authorized:
                 subscription.unauthorized = True
+                if execution.caller_identity_refused:
+                    subscription.unauthorized_status = 403
                 await session.send(subscription, _message("Unauthorized", queryId=query_id, revision=revision))
                 return
             if not result.is_valid:

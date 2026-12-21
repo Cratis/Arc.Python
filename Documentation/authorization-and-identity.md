@@ -452,6 +452,10 @@ arc.authorize_namespace("Library.Billing", policies=[same_tenant_admin])
 
 A namespace rule requires an authenticated caller, and applies even to artifacts that allow anonymous callers.
 
+### Queries scoped to the caller
+
+A query can take the caller's id or user name as a parameter that only the authenticated principal fills: see [Parameters from the caller's identity](queries.md#parameters-from-the-callers-identity).
+
 ## Identity
 
 `GET /.cratis/me` tells the frontend who is signed in, for `useIdentity` in `@cratis/arc.react`. Declare one identity details provider to serve it:
