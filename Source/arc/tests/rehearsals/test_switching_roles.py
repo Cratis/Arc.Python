@@ -5,13 +5,13 @@ import logging
 from typing import Any
 
 import pytest
-from cratis_arc import Principal
+from cratis_arc import Arc, ArcOptions, Principal
 from cratis_arc.forwarded_identity_v2 import InvalidForwardedIdentityV2Configuration
 from cratis_arc.rehearsals import OverridePermission, SwitchingOptions, bind_options, resolve_rehearsal
 from cratis_arc.rehearsals.switching import InvalidSwitchingConfiguration
 from starlette.testclient import TestClient
 
-from .test_rehearsals import call, make, principal, with_identity
+from .test_rehearsals import PACKAGE, call, make, principal, with_identity
 
 SELECTABLE = "/.cratis/rehearsals/selectable"
 WARNING = "Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead"
@@ -139,6 +139,20 @@ def test_malformed_rehearsal_roles_are_refused_at_build(value: Any) -> None:
     arc, _ = make(allow_rehearsal_switching=True, rehearsal_roles=value)
     with pytest.raises(InvalidSwitchingConfiguration):
         arc.build()
+
+
+def test_retry_in_production_does_not_keep_development_authentication() -> None:
+    options = ArcOptions(environment="Development")
+    options.switching.rehearsal_roles = ["Ops", 3]  # type: ignore[list-item]
+    arc = Arc(packages=[PACKAGE], options=options)
+    with pytest.raises(InvalidSwitchingConfiguration):
+        arc.build()
+
+    options.environment = "Production"
+    options.switching.rehearsal_roles = ["Ops"]
+    arc.build()
+
+    assert not arc.authentication_handlers
 
 
 @pytest.mark.parametrize("value", [5, {"a": "b"}, ["Lead", 3], set(), b"Lead"])
