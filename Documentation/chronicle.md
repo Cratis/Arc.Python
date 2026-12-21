@@ -119,7 +119,11 @@ later. `FakeEventStores` records the schedules in `event_log.schedules`, keyed, 
 A command handler, a validator, a `validate` method or `provide` can take a read model a reducer or projection builds
 (or one declared with Chronicle's `@read_model`): the instance for the command's event source id, read from the
 tenant's namespace. Declare it optional (`BookLoans | None`) and reject the command when it is `None`; a required read
-model that does not exist fails the command with `dependencyUnavailable`.
+model that does not exist fails the command with `dependencyUnavailable`. A command without a key (missing or blank)
+fails with `dependencyUnavailable` even when the read model is optional, because nothing could be read. The read model
+is injected only into the parameters of the command's own functions (`provide`, validators and `handle`). A query
+performed from inside the handler, even with the command's context, work the handler starts, and anything after the
+command ends do not get the command's read model.
 
 Commands and queries can also take `cratis_chronicle.EventStore`, `cratis_chronicle.EventSequence` (the event log),
 `cratis_chronicle.read_models.ReadModels`, scoped to the tenant's namespace, or `cratis_arc_chronicle.Branches`:

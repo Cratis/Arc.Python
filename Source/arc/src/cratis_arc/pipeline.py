@@ -18,7 +18,15 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from .context import ArcContext, QueryContext, reset_current_context, set_current_context
+from .caller_identity import lacks_caller_identity, resolve_caller_identity, without_caller_identity
+from .context import (
+    ArcContext,
+    QueryContext,
+    mask_command_scope,
+    reset_current_context,
+    set_current_context,
+    unmask_command_scope,
+)
 from .descriptors import CommandDescriptor, QueryDescriptor
 from .observable import Observable, as_observable
 from .responses import CommandContext, is_handled_type
@@ -177,7 +185,7 @@ class CommandPipeline:
             return result
         command_context.command = command
 
-        validation = await self._validate(descriptor, command, context)
+        validation = await self._validate(descriptor, command_context)
         validation = _filter_severity(validation, context, descriptor.options.treat_warnings_as_errors)
         if validation:
             result.validation_results.extend(validation)
@@ -187,7 +195,7 @@ class CommandPipeline:
 
         by_type: dict[Any, Any] = {descriptor.type: command, CommandContext: command_context}
         if descriptor.has_provide:
-            provided = await invoke(command.provide, context, by_type=by_type)
+            provided = await invoke(command.provide, context, by_type=by_type, command=command_context)
             rejection = _rejection(provided)
             if rejection:
                 result.validation_results.extend(rejection)
@@ -201,24 +209,29 @@ class CommandPipeline:
                 by_type[type(provided)] = provided
             command_context.items["provided"] = provided
 
-        returned = await invoke(command.handle, context, by_type=by_type)
+        returned = await invoke(command.handle, context, by_type=by_type, command=command_context)
         await self._handle_returned(command_context, returned, result)
         if not result.is_success:
             result.response = None
         return result
 
-    async def _validate(self, descriptor: CommandDescriptor, command: Any, context: ArcContext) -> list:
+    async def _validate(self, descriptor: CommandDescriptor, command_context: CommandContext) -> list:
+        command = command_context.command
         results: list[ValidationResult] = []
         owner = next((k for k in type(command).__mro__ if "validate" in k.__dict__), None)
         if owner is not None and owner is not _pydantic_base() and owner is not object:
-            results.extend(await self._run_validator(command.validate, context, {descriptor.type: command}))
+            results.extend(await self._run_validator(command.validate, command_context, {descriptor.type: command}))
         for function in validators_for(descriptor.type):
-            results.extend(await self._run_validator(function, context, {descriptor.type: command}))
+            results.extend(await self._run_validator(function, command_context, {descriptor.type: command}))
         return results
 
-    async def _run_validator(self, function: Callable[..., Any], context: ArcContext, by_type: dict) -> list:
+    async def _run_validator(
+        self, function: Callable[..., Any], command_context: CommandContext, by_type: dict
+    ) -> list:
         try:
-            return normalize_results(await invoke(function, context, by_type=by_type))
+            return normalize_results(
+                await invoke(function, command_context.context, by_type=by_type, command=command_context)
+            )
         except UnresolvedDependencyError:
             raise
         except Exception as error:  # noqa: BLE001
@@ -312,6 +325,8 @@ class QueryExecution:
     observable: Observable[Any] | None = None
     context: ArcContext | None = None
     descriptor: QueryDescriptor | None = None
+    caller_identity_refused: bool = False
+    """Set when the query was refused because the caller lacks the identity it asks for."""
 
     def emission(self, value: Any) -> QueryResult:
         """The query result for one value the stream emitted, with paging and sorting applied."""
@@ -377,12 +392,19 @@ class QueryPipeline:
         self, descriptor: QueryDescriptor, arguments: dict[str, Any], context: ArcContext
     ) -> QueryExecution:
         token = set_current_context(context)
+        # A query is never a command, also when it is performed from inside a command handler.
+        command_token = mask_command_scope()
         result = QueryResult(correlation_id=context.correlation_id)
         execution = QueryExecution(result=result, context=context, descriptor=descriptor)
         if context.query is None:
             context.query = QueryContext()
+        arguments = without_caller_identity(arguments, descriptor.caller_identity)
         context.query.arguments = dict(arguments)
         try:
+            if lacks_caller_identity(descriptor, context.principal):
+                result.is_authorized = False
+                execution.caller_identity_refused = True
+                return execution
             gate = await self.arc.gate(context, descriptor, arguments)
             if gate is not None:
                 _apply_gate(result, gate)
@@ -401,10 +423,20 @@ class QueryPipeline:
                 result.authorization_failure_reason = decision.reason
                 return execution
 
+            injected: dict[str, Any] = {}
+            for caller in descriptor.caller_identity:
+                value = resolve_caller_identity(context.principal, caller.part)
+                if value is None:
+                    result.is_authorized = False
+                    execution.caller_identity_refused = True
+                    return execution
+                injected[caller.name] = value
+
             bound, errors = self.bind_arguments(descriptor, arguments)
             if errors:
                 result.validation_results.extend(errors)
                 return execution
+            bound.update(injected)
             returned = await invoke(descriptor.function, context, provided=bound)
             observable = (
                 as_observable(returned) if descriptor.is_observable or isinstance(returned, Observable) else None
@@ -443,6 +475,7 @@ class QueryPipeline:
             result.exception_stack_trace = stack
             return execution
         finally:
+            unmask_command_scope(command_token)
             reset_current_context(token)
 
 

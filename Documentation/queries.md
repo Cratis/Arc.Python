@@ -57,6 +57,34 @@ def published_between(first: int, last: int | None = None, tags: list[str] | Non
 
 Names match case-insensitively, by wire (`camelCase`) or Python name. A missing required argument answers `400` with `"<name> is required"`; a value that cannot be read as its type answers `400` with reason `malformedRequest`. Pydantic constraints apply to arguments too: `term: Annotated[str, Field(min_length=2)]`.
 
+## Parameters from the caller's identity
+
+Mark a `str` parameter with `CallerIdentity` and Arc fills it from the verified caller, never from the request. A query that scopes data to its owner needs no argument for it, and a caller cannot ask for someone else's data by sending one.
+
+```python
+from typing import Annotated
+
+from cratis_arc import CallerIdentity, query
+
+
+@query
+def my_books(
+    owner: Annotated[str, CallerIdentity.ID],
+    user_name: Annotated[str, CallerIdentity.USER_NAME],
+) -> list[Book]: ...
+```
+
+| Marker | Value |
+| --- | --- |
+| `CallerIdentity.ID` | The `sub` claim of the principal. Never `Principal.id`, which some handlers derive from other claims |
+| `CallerIdentity.USER_NAME` | The `preferred_username` claim, else the name of the principal |
+
+- The parameter is not a query argument: it is not read, validated or required, and is not in `/.cratis/queries` or the generated proxies.
+- A value sent for it, in any capitalisation, in the query string, a `QUERY` body or a subscription, is dropped. The filters, policies and the query never see it, and the request is not answered with an error.
+- A caller that is not authenticated, or has no such claim or a blank one (empty or whitespace-only), is not authorized: `403` with `isAuthorized: false` and an empty `authorizationFailureReason`, before arguments are validated. The query does not run. The same holds on every transport, including the observable ones.
+- The parameter must be annotated exactly `Annotated[str, CallerIdentity.X]`; `str | None`, `Optional`, unions, containers and any other form raise `TypeError` when the application is built. So does a name the host reads from the request (`page`, `pageSize`, `sortBy`, `sortDirection`, `waitForFirstResult`, the tenant key). The reserved names are matched case-insensitively, in both snake_case and camelCase, and any name starting with `wait` is reserved too.
+- The value is injected exactly as the principal carries it: it is not trimmed. Whitespace only decides whether it is blank, and a blank value counts as missing.
+
 ## Routes, names and methods
 
 The route is the read model's namespace after `segments_to_skip`, then the function name in kebab-case: `Book.all_books` in `library/books.py` is `GET /api/books/all-books`, named `Library.Books.Book.AllBooks`. The hubs and `/.cratis/queries` use that fully qualified name.

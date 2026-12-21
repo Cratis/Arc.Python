@@ -3,6 +3,7 @@
 
 import uuid
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from chronicle_library.books import (
@@ -15,10 +16,16 @@ from chronicle_library.books import (
     BookShelved,
     BorrowBook,
     BorrowExistingBook,
+    BorrowMaybeKeyedBook,
+    BorrowTextKeyedBook,
+    LoanPeek,
+    PeekAtLoansLater,
+    PeekAtLoansWhileBorrowing,
     RegisterBook,
     ShelfFilled,
     ShelveBook,
     Unkeyed,
+    WatchLoansWhileBorrowing,
 )
 from cratis_arc import Arc, ArcOptions
 from cratis_arc.testing import user
@@ -186,6 +193,125 @@ async def test_a_command_reads_the_read_model_of_its_key(scenario: CommandScenar
 async def test_a_required_read_model_that_does_not_exist_is_a_missing_dependency(scenario: CommandScenario) -> None:
     result = await scenario.execute(BorrowExistingBook(book_id=book()))
     assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+
+
+async def test_an_optional_read_model_without_a_key_is_a_missing_dependency(scenario: CommandScenario) -> None:
+    result = await scenario.execute(BorrowMaybeKeyedBook(book_id=None))
+
+    assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+    scenario.should_not_have_appended()
+
+
+@pytest.mark.parametrize("key", ["", "   "])
+async def test_an_optional_read_model_with_a_blank_key_is_a_missing_dependency(
+    scenario: CommandScenario, key: str
+) -> None:
+    scenario.given_read_model(BookLoans, key, BookLoans(title="Dune", on_loan=False))
+
+    result = await scenario.execute(BorrowTextKeyedBook(book_id=key))
+
+    assert [r.reason for r in result.validation_results] == ["dependencyUnavailable"]
+    scenario.should_not_have_appended()
+
+
+def spy_on_read_models(stores: FakeEventStores) -> list[tuple[type, str]]:
+    reads: list[tuple[type, str]] = []
+    read_models = stores.store().read_models
+    original = read_models.get_instance_by_key
+
+    async def spy(read_model: type, key: str, **kwargs: Any) -> Any:
+        reads.append((read_model, key))
+        return await original(read_model, key, **kwargs)
+
+    read_models.get_instance_by_key = spy  # type: ignore[method-assign]
+    return reads
+
+
+async def test_a_query_performed_from_a_command_handler_does_not_get_the_commands_read_model(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(PeekAtLoansWhileBorrowing(book_id=book_id))
+
+    assert result.validation_results == []
+    assert result.response.validation_results == []
+    assert result.response.data == [LoanPeek(saw_loans=False)]
+    assert reads == []
+
+
+async def test_a_query_performed_from_a_command_handler_without_a_key_is_not_refused(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(PeekAtLoansWhileBorrowing(book_id=None))
+
+    assert result.validation_results == []
+    assert result.response.validation_results == []
+    assert result.response.data == [LoanPeek(saw_loans=False)]
+    assert reads == []
+
+
+async def test_a_query_performed_with_a_context_after_its_command_ended_does_not_get_the_commands_read_model(
+    stores: FakeEventStores,
+) -> None:
+    book_id = book()
+    stores.store().read_models.set(BookLoans, book_id, BookLoans(title="Dune"))
+    arc = application(stores)
+    context = arc.context()
+    executed = await arc.execute(BorrowExistingBook(book_id=book_id), context)
+    assert executed.is_success
+    reads = spy_on_read_models(stores)
+
+    peeked = await arc.perform(LoanPeek.peek, context)
+
+    assert peeked.validation_results == []
+    assert peeked.data == [LoanPeek(saw_loans=False)]
+    assert reads == []
+
+
+async def test_work_a_command_handler_started_does_not_get_the_commands_read_model(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(PeekAtLoansLater(book_id=book_id))
+    result.response.gate.set()
+
+    assert await result.response.task is False
+    assert reads == []
+
+
+async def test_an_observable_query_iterated_by_a_command_handler_does_not_get_the_commands_read_model(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(WatchLoansWhileBorrowing(book_id=book_id))
+
+    assert result.validation_results == []
+    assert result.response == LoanPeek(saw_loans=False)
+    assert reads == []
+
+
+async def test_a_command_still_gets_its_read_model_in_its_handler(
+    scenario: CommandScenario, stores: FakeEventStores
+) -> None:
+    book_id = book()
+    scenario.given_read_model(BookLoans, book_id, BookLoans(title="Dune"))
+    reads = spy_on_read_models(stores)
+
+    result = await scenario.execute(BorrowExistingBook(book_id=book_id))
+
+    assert result.is_success
+    assert reads == [(BookLoans, str(book_id))]
 
 
 async def test_a_query_reads_the_event_log_of_its_tenant(stores: FakeEventStores) -> None:

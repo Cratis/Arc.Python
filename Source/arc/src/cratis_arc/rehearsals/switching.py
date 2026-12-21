@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -29,6 +29,7 @@ __all__ = [
     "NOT_ALLOWED",
     "SELECTABLE",
     "GatesSwitchingPolicy",
+    "InvalidSwitchingConfiguration",
     "SelectableRehearsals",
     "SwitchingOptions",
     "SwitchingPolicy",
@@ -57,10 +58,73 @@ class SwitchingOptions:
     Args:
         allow_tenant_switching: Callers may switch between the tenants they belong to.
         allow_rehearsal_switching: Callers may select a declared rehearsal (the application lock).
+        rehearsal_roles: Deprecated: declare who may select a rehearsal on the rehearsal (availability/authorize).
+            A comma-separated string or a list. Outside Development, a caller that passes the application lock and the
+            rehearsal's own gates must also hold one of these roles. The roles only narrow, they never open a rehearsal.
+        override_permission: Deprecated and ignored: it grants nothing, and a startup warning says so when it is set.
+            Declare overrides on the rehearsal instead.
+        override_roles: Deprecated and ignored: it grants nothing, and a startup warning says so when it is set.
+            Declare overrides on the rehearsal instead.
     """
 
     allow_tenant_switching: bool = False
     allow_rehearsal_switching: bool = False
+    rehearsal_roles: Sequence[str] | str | None = ()
+    override_permission: OverridePermission | str | None = OverridePermission.NONE
+    override_roles: Sequence[str] | str | None = ()
+
+
+class InvalidSwitchingConfiguration(ValueError):
+    """The switching settings cannot be used. ``rehearsal_roles`` restricts who may select a rehearsal, so a value that
+    cannot be read stops the application instead of being dropped."""
+
+
+def _read_roles(value: object) -> tuple[tuple[str, ...], bool]:
+    """The roles of a setting and whether the value was malformed. ``None`` is unset; a string splits on ``,``;
+    entries are trimmed and blanks dropped. Anything that is not a string or a list of strings is malformed."""
+    if value is None:
+        return (), False
+    if isinstance(value, str):
+        entries: Sequence[object] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        entries = list(value)
+    else:
+        return (), True
+    malformed = any(not isinstance(entry, str) for entry in entries)
+    return tuple(r.strip() for r in entries if isinstance(r, str) and r.strip()), malformed
+
+
+def _rehearsal_roles(options: SwitchingOptions) -> tuple[str, ...]:
+    roles, malformed = _read_roles(options.rehearsal_roles)
+    if malformed:
+        raise InvalidSwitchingConfiguration(
+            "switching.rehearsal_roles must be a comma-separated string or a list of strings, "
+            f"got {options.rehearsal_roles!r}"
+        )
+    return roles
+
+
+def validate_switching_options(options: SwitchingOptions) -> None:
+    """Refuse a ``rehearsal_roles`` that cannot be read, then warn once when the deprecated override settings are set:
+    they are accepted but grant nothing."""
+    _rehearsal_roles(options)
+    permission = options.override_permission
+    unreadable = False
+    if permission is None or isinstance(permission, OverridePermission):
+        set_permission = permission is not None and permission is not OverridePermission.NONE
+    elif isinstance(permission, str):
+        text = permission.strip().lower()
+        set_permission = text not in ("", "none")
+        unreadable = set_permission and OverridePermission.parse(text) is OverridePermission.NONE
+    else:
+        set_permission = unreadable = True
+    roles, malformed_roles = _read_roles(options.override_roles)
+    if set_permission or roles or malformed_roles:
+        message = "Deprecated rehearsal override settings are ignored; declare overrides on the rehearsal instead"
+        if unreadable:
+            logger.warning("%s (the override permission %r could not be read)", message, permission)
+        else:
+            logger.warning(message)
 
 
 @runtime_checkable
@@ -162,7 +226,9 @@ class GatesSwitchingPolicy:
 async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> RehearsalRefusal | None:
     """Why the caller may not select ``rehearsal``, or ``None`` when it may.
 
-    The application lock is checked first, except on a Development host, which is always open.
+    The application lock is checked first, except on a Development host, which is always open. Then the policy decides.
+    Outside Development, the configured ``rehearsal_roles`` narrow what the policy accepted: the caller must hold one of
+    them. They never open a rehearsal the policy refused.
     """
     from .resolution import RehearsalRefusal
 
@@ -170,6 +236,16 @@ async def refusal_for(arc: Arc, context: ArcContext, rehearsal: Rehearsal) -> Re
         return RehearsalRefusal.SWITCHING_NOT_ALLOWED
     access = await _await(arc.switching_policy.access_to(context, rehearsal))
     if access is RehearsalAccess.SELECTABLE:
+        if arc.options.is_development:
+            return None
+        try:
+            roles = _rehearsal_roles(arc.options.switching)
+        except InvalidSwitchingConfiguration:
+            # The restriction cannot be read, so nobody passes it: dropping it would fail open.
+            logger.error("switching.rehearsal_roles cannot be read; every rehearsal selection is refused")
+            return RehearsalRefusal.NOT_PERMITTED
+        if roles and not any(context.principal.is_in_role(role) for role in roles):
+            return RehearsalRefusal.NOT_PERMITTED
         return None
     return RehearsalRefusal.NOT_AVAILABLE if access is RehearsalAccess.NOT_AVAILABLE else RehearsalRefusal.NOT_PERMITTED
 

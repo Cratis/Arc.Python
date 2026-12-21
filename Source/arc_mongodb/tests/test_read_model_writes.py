@@ -158,3 +158,84 @@ def test_exits_non_zero_unless_warning_only(tmp_path: Path, capsys) -> None:
     assert main([str(tmp_path)]) == 1
     assert "ARCCHR0041" in capsys.readouterr().out
     assert main([str(tmp_path), "--warn"]) == 0
+
+
+def test_a_path_that_does_not_exist_fails_even_when_warning_only(tmp_path: Path, capsys) -> None:
+    missing = tmp_path / "no_such_dir"
+
+    assert main([str(missing), "--warn"]) == 2
+    assert "no_such_dir" in capsys.readouterr().err
+
+
+def test_a_file_that_cannot_be_parsed_is_reported_and_fails(tmp_path: Path, capsys) -> None:
+    (tmp_path / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    (tmp_path / "binary.py").write_bytes(b"x = '\xff'\n")
+
+    assert main([str(tmp_path)]) == 1
+    error = capsys.readouterr().err
+    assert "broken.py" in error
+    assert "binary.py" in error
+    assert main([str(tmp_path), "--warn"]) == 0
+
+
+def test_a_rebound_local_follows_its_last_binding(tmp_path: Path) -> None:
+    body = (
+        "async def job(mongodb: MongoDB):\n"
+        "    c = mongodb.collection(Order)\n"
+        "    c = mongodb.collection(Plain)\n"
+        "    await c.insert(1)\n"
+        "    c = mongodb.collection(Order)\n"
+        "    await c.delete(1)\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete:Order"]
+
+
+def test_an_attribute_is_only_known_in_its_own_class(tmp_path: Path) -> None:
+    body = (
+        "async def helper(orders: Collection[Order]):\n"
+        "    local: Collection[Order] = orders\n"
+        "class Service:\n"
+        "    async def clear(self):\n"
+        "        await self.local.delete_many()\n"
+        "class Owner:\n"
+        "    orders: Collection[Order]\n"
+        "    async def clear(self):\n"
+        "        await self.orders.delete_many()\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete_many:Order"]
+
+
+def test_reports_the_driver_collection_bound_from_get(tmp_path: Path) -> None:
+    body = "async def handle(orders: Collection[Order]):\n    raw = await orders.get()\n    await raw.insert_one({})\n"
+
+    assert findings_for(tmp_path, body) == ["insert_one:Order"]
+
+
+def test_reports_a_write_through_an_overlay(tmp_path: Path) -> None:
+    body = "async def handle(orders: Collection[Order], overlay):\n    await orders.through(overlay).insert(1)\n"
+
+    assert findings_for(tmp_path, body) == ["insert:Order"]
+
+
+def test_reports_an_optional_collection(tmp_path: Path) -> None:
+    body = (
+        "from typing import Optional\n"
+        "async def handle(a: Collection[Order] | None, b: Optional[Collection[Customer]]):\n"
+        "    await a.insert(1)\n"
+        "    await b.delete(1)\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["insert:Order", "delete:Customer"]
+
+
+def test_a_noqa_on_the_last_line_of_a_call_is_honoured(tmp_path: Path) -> None:
+    body = (
+        "async def handle(orders: Collection[Order]):\n"
+        "    await orders.insert(\n"
+        "        Order(),\n"
+        "    )  # noqa: ARCCHR0041\n"
+    )
+
+    assert findings_for(tmp_path, body) == []

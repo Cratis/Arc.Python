@@ -121,3 +121,48 @@ def set_current_context(context: ArcContext | None) -> contextvars.Token[ArcCont
 
 def reset_current_context(token: contextvars.Token[ArcContext | None]) -> None:
     _current.reset(token)
+
+
+class _CommandScope:
+    """The command whose functions' parameters are being resolved. Withdrawn, never reused, once resolution ends, so
+    a task that copied it while it was open does not keep the command."""
+
+    __slots__ = ("command_context", "open")
+
+    def __init__(self, command_context: Any) -> None:
+        self.command_context = command_context
+        self.open = True
+
+
+_command: contextvars.ContextVar[_CommandScope | None] = contextvars.ContextVar("cratis_arc_command", default=None)
+
+
+def current_command_context() -> Any:
+    """The ``CommandContext`` of the command whose function parameters are being resolved on this task, or ``None``.
+
+    Only while the parameters of the command's own functions (``provide``, its validators and ``handle``) are resolved:
+    never in the body of those functions, in a query, in work they start, or after the command ends.
+    """
+    scope = _command.get()
+    return scope.command_context if scope is not None and scope.open else None
+
+
+def open_command_scope(command_context: Any) -> tuple[contextvars.Token[_CommandScope | None], _CommandScope]:
+    """Expose ``command_context`` through :func:`current_command_context` until :func:`close_command_scope`."""
+    scope = _CommandScope(command_context)
+    return _command.set(scope), scope
+
+
+def close_command_scope(opened: tuple[contextvars.Token[_CommandScope | None], _CommandScope]) -> None:
+    token, scope = opened
+    scope.open = False
+    _command.reset(token)
+
+
+def mask_command_scope() -> contextvars.Token[_CommandScope | None]:
+    """Hide any command scope, for work that is not the command's own parameter resolution."""
+    return _command.set(None)
+
+
+def unmask_command_scope(token: contextvars.Token[_CommandScope | None]) -> None:
+    _command.reset(token)

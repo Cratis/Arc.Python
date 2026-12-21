@@ -19,6 +19,7 @@ from .artifacts import AuthorizationOptions, registered_commands, registered_que
 from .auditing import Audit, LoggingAudit
 from .authentication import AuthenticationHandler, ClaimsTransformation, ForwardedIdentityHandler, RolesProvider
 from .authorization import AuthorizationDecision, AuthorizationSettings, NamespaceAuthorization, authorize_operation
+from .caller_identity import check_caller_identity_names
 from .context import ArcContext, Principal, QueryContext
 from .descriptors import (
     CommandDescriptor,
@@ -52,7 +53,12 @@ from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutc
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
 from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
-from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
+from .rehearsals.switching import (
+    GatesSwitchingPolicy,
+    SwitchingOptions,
+    SwitchingPolicy,
+    validate_switching_options,
+)
 from .responses import ResponseValueHandler
 from .role import Role, RoleDeclaration, role_name
 from .services import Services
@@ -525,31 +531,56 @@ class Arc:
             return any(module == p or module.startswith(p + ".") for p in self.packages)
 
         routes = self.options.routes
-        self.commands = sorted(
+        commands = sorted(
             (describe_command(c, routes) for c in registered_commands() if included(c)), key=lambda d: d.full_name
         )
         read_models = {r: describe_read_model(r) for r in registered_read_models() if included(r)}
-        self.queries = []
+        queries: list[QueryDescriptor] = []
         for function in registered_queries():
             target = function.owner or function.function
             if function.owner is not None and function.owner not in read_models:
                 continue
             if not included(target):
                 continue
-            self.queries.append(describe_query(function, read_models, routes))
+            queries.append(describe_query(function, read_models, routes))
         for read_model, functions in self.built_in_read_models:
             read_models[read_model] = describe_read_model(read_model)
-            self.queries.extend(describe_query(f, read_models, routes) for f in functions)
-        self.queries.sort(key=lambda q: q.fully_qualified_name)
-        self.read_models = sorted(read_models.values(), key=lambda r: r.full_name)
+            queries.extend(describe_query(f, read_models, routes) for f in functions)
+        queries.sort(key=lambda q: q.fully_qualified_name)
+        discovered_read_models = sorted(read_models.values(), key=lambda r: r.full_name)
+        for described in queries:
+            check_caller_identity_names(described, self.options.tenancy.query_parameter)
 
-        if self.identity_provider is None:
+        identity_provider = self.identity_provider
+        if identity_provider is None:
             providers = [p for p in registered_identity_providers() if included(p.function)]
             if len(providers) > 1:
                 names = ", ".join(p.function.__qualname__ for p in providers)
                 raise RuntimeError(f"Only one identity details provider may exist, found: {names}")
-            self.identity_provider = providers[0] if providers else None
+            identity_provider = providers[0] if providers else None
 
+        handlers = self._prepare_authentication_handlers()
+        _check_routes(commands, queries)
+        development = self.options.is_development
+        # Last validation, so a build that fails and is retried warns about deprecated settings once.
+        validate_switching_options(self.options.switching)
+        if development:
+            logger.warning(
+                "Arc Development mode is enabled: by default, Arc accepts rehearsal selection and availability "
+                "overrides from request headers, trusts unsigned forwarded identity headers, allows anonymous access "
+                "to discovery and query health, and includes exception details in responses."
+            )
+
+        self.commands = commands
+        self.queries = queries
+        self.read_models = discovered_read_models
+        self.identity_provider = identity_provider
+        self.authentication_handlers[:] = handlers
+        self._built = True
+        return self
+
+    def _prepare_authentication_handlers(self) -> list[AuthenticationHandler]:
+        handlers = self.authentication_handlers.copy()
         forwarded = self.options.forwarded_identity
         on_behalf_of = self.options.on_behalf_of
         tenancy = self.options.tenancy
@@ -577,19 +608,17 @@ class Arc:
                     "it requires the forwarding hop's client certificate: set forwarded_identity_client_certificate "
                     "with required=True"
                 )
-            if not any(isinstance(h, SignedForwardedIdentityV2Handler) for h in self.authentication_handlers):
+            if not any(isinstance(h, SignedForwardedIdentityV2Handler) for h in handlers):
                 # First, so forwarded identity is authenticated by a v2 envelope or not at all.
-                self.authentication_handlers.insert(
+                handlers.insert(
                     0,
                     SignedForwardedIdentityV2Handler(
                         forwarded_v2, tenant_header=tenant_header, client_certificate=client_certificate
                     ),
                 )
-        if forwarded is not None and not any(
-            isinstance(h, SignedForwardedIdentityHandler) for h in self.authentication_handlers
-        ):
+        if forwarded is not None and not any(isinstance(h, SignedForwardedIdentityHandler) for h in handlers):
             # First, so a forwarded credential is authenticated by its signature or not at all.
-            self.authentication_handlers.insert(
+            handlers.insert(
                 0,
                 SignedForwardedIdentityHandler(
                     forwarded,
@@ -599,22 +628,14 @@ class Arc:
                 ),
             )
         if self.options.trusts_forwarded_identity and not any(
-            isinstance(h, ForwardedIdentityHandler) for h in self.authentication_handlers
+            isinstance(h, ForwardedIdentityHandler) for h in handlers
         ):
-            self.authentication_handlers.append(
+            handlers.append(
                 ForwardedIdentityHandler(
                     on_behalf_of, tenant_header=tenant_header, client_certificate=client_certificate
                 )
             )
-        _check_routes(self)
-        self._built = True
-        if self.options.is_development:
-            logger.warning(
-                "Arc Development mode is enabled: by default, Arc accepts rehearsal selection and availability "
-                "overrides from request headers, trusts unsigned forwarded identity headers, allows anonymous access "
-                "to discovery and query health, and includes exception details in responses."
-            )
-        return self
+        return handlers
 
     def set_identity_provider(self, function: Callable[..., Any], details: Any = None) -> Arc:
         self.identity_provider = _ProviderRegistration(function, details)
@@ -723,11 +744,11 @@ class Arc:
         return create_app(self)
 
 
-def _check_routes(arc: Arc) -> None:
+def _check_routes(commands: list[CommandDescriptor], queries: list[QueryDescriptor]) -> None:
     seen: dict[str, str] = {}
-    for descriptor in arc.commands:
+    for descriptor in commands:
         _claim(seen, descriptor.route, descriptor.full_name)
-    for query in arc.queries:
+    for query in queries:
         _claim(seen, query.route, query.fully_qualified_name)
 
 
