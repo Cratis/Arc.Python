@@ -53,7 +53,12 @@ from .pipeline import AvailabilityGate, CommandFilter, CommandPipeline, GateOutc
 from .query_health import QueryHealthOptions
 from .rehearsals.configuration import PerRehearsal, RehearsalConfiguration, bind_options
 from .rehearsals.model import Rehearsal, RehearsalContext, RehearsalOverrides, Rehearsals, RehearsalTrust
-from .rehearsals.switching import GatesSwitchingPolicy, SwitchingOptions, SwitchingPolicy
+from .rehearsals.switching import (
+    GatesSwitchingPolicy,
+    SwitchingOptions,
+    SwitchingPolicy,
+    validate_switching_options,
+)
 from .responses import ResponseValueHandler
 from .role import Role, RoleDeclaration, role_name
 from .services import Services
@@ -610,6 +615,8 @@ class Arc:
                 )
             )
         _check_routes(self)
+        # Last among the fallible steps, so a build that fails and is retried warns once.
+        validate_switching_options(self.options.switching)
         self._built = True
         if self.options.is_development:
             logger.warning(
