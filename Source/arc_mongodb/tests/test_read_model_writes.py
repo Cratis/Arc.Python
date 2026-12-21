@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from cratis_arc_mongodb.read_model_writes import check_paths, main
 
 HEADER = """
@@ -68,6 +69,49 @@ def test_reports_a_model_named_by_a_reducer_keyword(tmp_path: Path) -> None:
     body = "async def handle(invoices: Collection[Invoice]):\n    await invoices.delete_many()\n"
 
     assert findings_for(tmp_path, body) == ["delete_many:Invoice"]
+
+
+@pytest.mark.parametrize(
+    ("import_line", "decorator"),
+    [
+        ("from cratis_chronicle import model_bound", "model_bound"),
+        ("from cratis_chronicle.model_bound import model_bound as bound", "bound(id='inventory')"),
+    ],
+)
+def test_reports_a_model_bound_read_model(tmp_path: Path, import_line: str, decorator: str) -> None:
+    body = (
+        f"{import_line}\n@{decorator}\nclass Inventory: ...\n"
+        "async def handle(inventory: Collection[Inventory]):\n    await inventory.delete_many()\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete_many:Inventory"]
+
+
+def test_reports_a_model_with_class_level_from_event(tmp_path: Path) -> None:
+    body = (
+        "from cratis_chronicle import from_event\n"
+        "@from_event(StockAdded)\nclass Inventory: ...\n"
+        "async def handle(inventory: Collection[Inventory]):\n    await inventory.delete_many()\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete_many:Inventory"]
+
+
+@pytest.mark.parametrize(
+    ("import_line", "decorator"),
+    [
+        ("import cratis_chronicle.projections", "cratis_chronicle.projections.projection"),
+        ("import cratis_chronicle as chronicle", "chronicle.projections.projection"),
+        ("from cratis_chronicle import projections as projections_module", "projections_module.projection"),
+    ],
+)
+def test_reports_a_model_named_by_a_qualified_projection(tmp_path: Path, import_line: str, decorator: str) -> None:
+    body = (
+        f"{import_line}\nclass Inventory: ...\n@{decorator}(Inventory)\nclass InventoryProjection: ...\n"
+        "async def handle(inventory: Collection[Inventory]):\n    await inventory.delete_many()\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete_many:Inventory"]
 
 
 def test_reports_a_projection_declared_in_another_file(tmp_path: Path) -> None:
@@ -189,6 +233,35 @@ def test_a_rebound_local_follows_its_last_binding(tmp_path: Path) -> None:
     )
 
     assert findings_for(tmp_path, body) == ["delete:Order"]
+
+
+def test_reports_a_write_when_a_plain_rebinding_may_not_run(tmp_path: Path) -> None:
+    body = (
+        "async def job(mongodb: MongoDB, use_plain: bool):\n"
+        "    c = mongodb.collection(Order)\n"
+        "    if use_plain:\n"
+        "        c = mongodb.collection(Plain)\n"
+        "        await c.insert(1)\n"
+        "    raw = await c.get()\n"
+        "    await raw.delete_one({})\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["delete_one:Order"]
+
+
+def test_reports_writes_to_the_possible_models_from_both_branches(tmp_path: Path) -> None:
+    body = (
+        "async def job(mongodb: MongoDB, use_customers: bool):\n"
+        "    c = mongodb.collection(Order)\n"
+        "    if use_customers:\n"
+        "        c = mongodb.collection(Customer)\n"
+        "        await c.insert(1)\n"
+        "    else:\n"
+        "        await c.delete(1)\n"
+        "    await c.upsert(1)\n"
+    )
+
+    assert findings_for(tmp_path, body) == ["insert:Customer", "delete:Order", "upsert:Customer", "upsert:Order"]
 
 
 def test_an_attribute_is_only_known_in_its_own_class(tmp_path: Path) -> None:
