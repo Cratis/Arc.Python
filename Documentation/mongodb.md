@@ -257,14 +257,19 @@ src/library/register_author.py:14:15: ARCCHR0041 'insert' writes to read model '
 ```
 
 It exits with 1 when it finds a write, so a CI step or a pre-commit hook can run it as is. `--warn` reports the
-findings and exits 0. End a line with `# noqa: ARCCHR0041` to accept one.
+findings and exits 0. Put `# noqa: ARCCHR0041` on any line of a call to accept it.
+
+The check fails closed. A path that does not exist exits with 2, also with `--warn`, so a mistyped path in CI does not
+pass silently. A file it cannot read or parse is named on stderr and fails the check unless `--warn` is given, because
+its writes are unknown.
 
 A class is Chronicle-backed when it is decorated with `read_model` from `cratis_chronicle`, or when it is the model of
 a `@projection(Model)` or `@reducer(Model)` (also `read_model=Model`) in any scanned file; scan the projections and the
 code that writes together. A write is a call of `insert`, `insert_many`, `upsert`, `replace`, `update`, `delete` or
-`delete_many` on a `Collection[Model]` parameter, annotated variable or attribute, or on `mongodb.collection(Model)`;
-and a driver write such as `insert_one` or `bulk_write` on what `get()` returns for them. Reads, and writes to models
-Chronicle does not back, are not reported.
+`delete_many` on a `Collection[Model]` parameter, annotated variable or attribute of the same class (also
+`Collection[Model] | None`), on `mongodb.collection(Model)` or on `through(overlay)` of one of them; and a driver write
+such as `insert_one` or `bulk_write` on what `get()` returns for them, inline or bound to a name. A name follows its
+latest binding in the source. Reads, and writes to models Chronicle does not back, are not reported.
 
 It is a guardrail on statically visible calls, not a security boundary. Models are matched by class name across the
 scanned files. It does not follow a collection passed through an untyped variable or helper, raw commands, a collection
