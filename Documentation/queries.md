@@ -101,13 +101,15 @@ def published_between(first: int, last: int | None = None) -> list[Book]: ...
 | `http_method=` | `"both"` (default): `GET` and the RFC `QUERY` method; `"GET"`: `GET` only, anything else answers `405` |
 | `roles=`, `allow_anonymous=`, `authorize=` | [Authorization](authorization-and-identity.md) for this query, on top of the read model's |
 
-With `GET`, arguments, paging and sorting are query-string values. With `QUERY`, they travel in a JSON body and the response carries `Cache-Control: no-store`:
+With `GET`, arguments, paging and sorting are query-string values. With `QUERY`, they travel in a JSON body:
 
 ```json
 {"arguments": {"first": 1900}, "paging": {"page": 0, "pageSize": 20}, "sorting": {"field": "year", "direction": "desc"}}
 ```
 
 `ArcOptions(query_http_method=False)` turns the `QUERY` method off for the whole application.
+
+Both `GET` and `QUERY` responses carry `Cache-Control: private, no-store` and `Vary: Cookie`, including public queries and the built-in health query. Direct observable streams also keep `no-cache`.
 
 ## Paging and sorting
 

@@ -765,16 +765,15 @@ async def _wait_all(tasks: list[asyncio.Task[None]]) -> None:
 
 
 async def _health_http(request: Request, host: Any) -> Response | None:
+    request.state._arc_query_request = True
     context = await host.context_or_401(request)
     if isinstance(context, Response):
         return context
-    is_query_method = request.method.upper() == "QUERY"
-    extra = {"Cache-Control": "no-store"} if is_query_method else {}
     _, reserved, error = await host.query_request(request, context)
     if error:
         return Response(status_code=400)
     hubs: Hubs = host.observables.hubs
-    return await host.observables.serve_http(request, hubs.perform_health, context, {}, reserved, extra)
+    return await host.observables.serve_http(request, hubs.perform_health, context, {}, reserved, {})
 
 
 async def _health_websocket(websocket: WebSocket, host: Any) -> None:

@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 from cratis_arc import Arc, ArcOptions, TenancyOptions
+from cratis_arc.hosting import ArcHost
 from starlette.testclient import TestClient
 
 from .fixtures.library.authors import listing, registration
@@ -75,7 +76,7 @@ def test_query_paging_and_sorting(client: TestClient) -> None:
     assert [a["name"] for a in body["data"]] == ["Cy", "Bo"]
     assert body["paging"] == {"page": 0, "size": 2, "totalItems": 3, "totalPages": 2}
     query = client.request("QUERY", "/api/authors/listing/by-name", json={"arguments": {"NAME": "Ada"}})
-    assert query.headers["cache-control"] == "no-store"
+    assert {value.strip() for value in query.headers["cache-control"].split(",")} == {"private", "no-store"}
     assert [a["name"] for a in query.json()["data"]] == ["Ada"]
     assert client.get("/api/authors/listing/by-name").status_code == 400
     assert client.get("/api/authors/listing/all-authors?sortDirection=up").status_code == 400
@@ -89,6 +90,31 @@ def test_observable_snapshot(client: TestClient) -> None:
     assert client.get("/api/authors/listing/observe-all").status_code == 202
     listing.SUBJECT.next([listing.Author(name="Ada")])
     assert client.get("/api/authors/listing/observe-all").json()["data"] == [{"name": "Ada"}]
+
+
+def test_public_query_has_private_cache_headers(client: TestClient) -> None:
+    response = client.get("/api/authors/listing/all-authors")
+    assert response.status_code == 200
+    assert {value.strip() for value in response.headers.get("cache-control", "").split(",")} == {"private", "no-store"}
+    assert "cookie" in {value.strip().lower() for value in response.headers.get("vary", "").split(",")}
+
+
+@pytest.mark.parametrize("existing_vary", ["Origin", "Origin, cookie"])
+def test_query_preserves_existing_vary_values(monkeypatch: pytest.MonkeyPatch, existing_vary: str) -> None:
+    host = ArcHost(
+        Arc(packages=["tests.fixtures.library"], options=ArcOptions(environment="Development", segments_to_skip=3))
+    )
+    correlation_headers = host.correlation_headers
+    monkeypatch.setattr(
+        host,
+        "correlation_headers",
+        lambda context, connection: {**correlation_headers(context, connection), "Vary": existing_vary},
+    )
+
+    response = TestClient(host).get("/api/authors/listing/all-authors")
+
+    assert response.status_code == 200
+    assert sorted(value.strip().lower() for value in response.headers["vary"].split(",")) == ["cookie", "origin"]
 
 
 def test_introspection(client: TestClient) -> None:
