@@ -564,19 +564,20 @@ class Arc:
         development = self.options.is_development
         # Last validation, so a build that fails and is retried warns about deprecated settings once.
         validate_switching_options(self.options.switching)
+
+        # The handler list may be caller-supplied, so write it before anything else is published.
+        self.authentication_handlers[:] = handlers
+        self.commands = commands
+        self.queries = queries
+        self.read_models = discovered_read_models
+        self.identity_provider = identity_provider
+        self._built = True
         if development:
             logger.warning(
                 "Arc Development mode is enabled: by default, Arc accepts rehearsal selection and availability "
                 "overrides from request headers, trusts unsigned forwarded identity headers, allows anonymous access "
                 "to discovery and query health, and includes exception details in responses."
             )
-
-        self.commands = commands
-        self.queries = queries
-        self.read_models = discovered_read_models
-        self.identity_provider = identity_provider
-        self.authentication_handlers[:] = handlers
-        self._built = True
         return self
 
     def _prepare_authentication_handlers(self) -> list[AuthenticationHandler]:
