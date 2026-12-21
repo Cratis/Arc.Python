@@ -54,6 +54,17 @@ logger = logging.getLogger("cratis_arc")
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
 
+def _set_query_cache_headers(response: Response) -> None:
+    headers = response.headers
+    headers["Cache-Control"] = (
+        "no-cache, no-store, private" if response.media_type == "text/event-stream" else "private, no-store"
+    )
+    vary = [value for value in headers.getlist("Vary") if value.strip()]
+    fields = {field.strip().lower() for value in vary for field in value.split(",")}
+    if not fields.intersection({"cookie", "*"}):
+        headers["Vary"] = ", ".join([*vary, "Cookie"])
+
+
 class ArcResponse(Response):
     media_type = "application/json"
 
@@ -146,6 +157,9 @@ class ArcHost:
             response = ArcResponse({"message": "An error occurred while processing the request."}, status_code=500)
         if response is None:
             response = Response("Not found.", status_code=404, media_type="text/plain")
+        # Apply the same policy to early refusals and to responses built by the host on errors.
+        if getattr(request.state, "_arc_query_request", False):
+            _set_query_cache_headers(response)
         await response(scope, receive, send)
 
     async def _lifespan(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -277,15 +291,14 @@ class ArcHost:
         return arguments, reserved, None
 
     async def handle_query(self, request: Request, descriptor: QueryDescriptor) -> Response:
+        request.state._arc_query_request = True
         context = await self.context_or_401(request)
         if isinstance(context, Response):
             return context
-        is_query_method = request.method.upper() == "QUERY"
-        extra = {"Cache-Control": "no-store"} if is_query_method else {}
         if lacks_caller_identity(descriptor, context.principal):
             denied = QueryResult(correlation_id=context.correlation_id)
             denied.is_authorized = False
-            return self.json(context, request, denied.status, denied.to_wire(), **extra)
+            return self.json(context, request, denied.status, denied.to_wire())
         arguments, reserved, error = await self.query_request(request, context)
         query_context, direction_error = query_context_from(
             reserved.get("page"), reserved.get("pagesize"), reserved.get("sortby"), reserved.get("sortdirection")
@@ -294,15 +307,15 @@ class ArcHost:
         if error:
             result = QueryResult(correlation_id=context.correlation_id)
             result.validation_results.append(ValidationResult.error(error, reason="malformedRequest"))
-            return self.json(context, request, 400, result.to_wire(), **extra)
+            return self.json(context, request, 400, result.to_wire())
         context.query = query_context
 
         if descriptor.is_observable:
-            return await self.observables.http(request, descriptor, context, arguments, reserved, extra)
+            return await self.observables.http(request, descriptor, context, arguments, reserved, {})
 
         execution = await self.arc.query_pipeline.perform(descriptor, arguments, context)
         result = execution.result
-        return self.json(context, request, result.status, result.to_wire(), **extra)
+        return self.json(context, request, result.status, result.to_wire())
 
     # -- discovery ----------------------------------------------------------------------------------------------
 
