@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pytest
 from cratis_arc.query_health import QUERY_HEALTH_NAME, QueryHealthOptions
 
 from .conftest import PREFIX, HostFactory, principal
@@ -77,12 +78,22 @@ async def test_health_is_observable_over_the_hub(make_host: HostFactory) -> None
     await host.observables.close()
 
 
+@pytest.mark.parametrize("method", ["GET", "QUERY"])
+async def test_health_query_has_private_cache_headers(client: httpx.AsyncClient, method: str) -> None:
+    response = await client.request(method, HEALTH, json={} if method == "QUERY" else None)
+    assert response.status_code == 200
+    assert {value.strip() for value in response.headers.get("cache-control", "").split(",")} == {"private", "no-store"}
+    assert "cookie" in {value.strip().lower() for value in response.headers.get("vary", "").split(",")}
+
+
 async def test_health_streams_over_direct_sse(make_host: HostFactory) -> None:
     host = make_host()
     stream = await SseStream(host, HEALTH).open()
     assert (await stream.next())["data"]["totalConnections"] == 0
     await stream.close()
     await host.observables.close()
+    assert stream.response_headers.get("cache-control") == "no-cache, no-store, private"
+    assert "cookie" in {value.strip().lower() for value in stream.response_headers.get("vary", "").split(",")}
 
 
 async def test_health_requires_an_authenticated_caller_outside_development(make_host: HostFactory) -> None:

@@ -11,7 +11,7 @@ from typing import Annotated, Optional, Union
 
 import httpx
 import pytest
-from cratis_arc import Arc, ArcOptions, CallerIdentity, Claim, Principal
+from cratis_arc import Arc, ArcOptions, AuthenticationRequest, AuthenticationResult, CallerIdentity, Claim, Principal
 from cratis_arc.artifacts import QueryFunction, QueryOptions
 from cratis_arc.caller_identity import check_caller_identity_names, resolve_caller_identity
 from cratis_arc.descriptors import describe_query
@@ -35,6 +35,20 @@ def caller(
     return {"x-ms-client-principal": base64.b64encode(json.dumps(payload).encode()).decode()}
 
 
+class CookieAuthentication:
+    async def authenticate(self, request: AuthenticationRequest) -> AuthenticationResult:
+        session = request.cookies.get("session")
+        if session is None:
+            return AuthenticationResult.anonymous()
+        if session == "unavailable":
+            raise RuntimeError("Session lookup unavailable")
+        if session != "example":
+            return AuthenticationResult.failed()
+        return AuthenticationResult.authenticated(
+            Principal(id="ada", claims=(Claim("sub", "cookie-caller"),), is_authenticated=True)
+        )
+
+
 @pytest.fixture
 async def host() -> AsyncIterator[ArcHost]:
     notes.reset()
@@ -42,7 +56,7 @@ async def host() -> AsyncIterator[ArcHost]:
         "Owned",
         packages=["tests.fixtures.owned"],
         options=ArcOptions(environment="Development", segments_to_skip=3, observable_keep_alive_ms=0),
-    )
+    ).add_authentication_handler(CookieAuthentication())
     created = ArcHost(arc)
     yield created
     await created.observables.close()
@@ -52,6 +66,22 @@ async def host() -> AsyncIterator[ArcHost]:
 async def client(host: ArcHost) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://testserver") as created:
         yield created
+
+
+@pytest.mark.parametrize("method", ["GET", "QUERY"])
+@pytest.mark.parametrize(("session", "status"), [("example", 200), ("expired", 401), ("unavailable", 500)])
+async def test_caller_bound_query_responses_are_private(
+    client: httpx.AsyncClient, method: str, session: str, status: int
+) -> None:
+    response = await client.request(
+        method, ROUTE + "open-mine", headers={"Cookie": f"session={session}"}, json={} if method == "QUERY" else None
+    )
+
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["data"] == [{"holder": "cookie-caller", "category": ""}]
+    assert {value.strip() for value in response.headers.get("cache-control", "").split(",")} == {"private", "no-store"}
+    assert "cookie" in {value.strip().lower() for value in response.headers.get("vary", "").split(",")}
 
 
 # -- S1: no identity ---------------------------------------------------------------------------------------------
@@ -160,6 +190,8 @@ async def test_direct_sse_refuses_anonymous_and_ignores_a_spoofed_value(host: Ar
     finally:
         await stream.close()
     assert State.runs == [("authenticated-id", "none")]
+    assert stream.response_headers.get("cache-control") == "no-cache, no-store, private"
+    assert "cookie" in {value.strip().lower() for value in stream.response_headers.get("vary", "").split(",")}
 
 
 def subscribe(name: str, **arguments: str) -> dict[str, object]:
