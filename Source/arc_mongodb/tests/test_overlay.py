@@ -144,6 +144,16 @@ def test_chronicle_keeps_the_tombstones_of_a_branch_with_the_event_store_of_its_
     )
 
 
+def test_mongodb_refuses_both_kinds_of_tombstone_locator() -> None:
+    with pytest.raises(ValueError):
+        MongoDB(
+            url="mongodb://localhost",
+            database="library",
+            tombstones=chronicle_tombstones,
+            layer_tombstones=chronicle_tombstones,
+        )
+
+
 # -- against MongoDB ------------------------------------------------------------------------------------------------
 
 
@@ -192,6 +202,31 @@ async def test_reads_in_a_rehearsal_see_it_on_top_of_production(mongodb: MongoDB
         await staging.insert(author("Eve"))
         assert await production.count() == 4
     finally:
+        await drop_tombstones(mongodb)
+
+
+@pytest.mark.mongodb
+async def test_a_string_tombstone_locator_still_finds_the_rehearsal_tombstones(mongodb: MongoDB) -> None:
+    def locate(tenant: str | None, rehearsal: str, extension: MongoDB) -> TombstoneLocation | None:
+        assert type(rehearsal) is str
+        if rehearsal.startswith("stag") and rehearsal.upper() == "STAGING":
+            return TombstoneLocation(f"{extension.database}+es+{tenant or 'Default'}~" + rehearsal.lower())
+        return None
+
+    configured = MongoDB(url=mongodb.url, database=mongodb.database, tombstones=locate)
+    try:
+        await seed(mongodb)
+        staging: Collection[Author] = configured.collection(Author, rehearsal="Staging")
+        assert [a.first_name for a in await staging.find(sort="first_name")] == ["Ada", "Bea", "Di"]
+
+        observable = await staging.observe(sort="first_name")
+        iterator = observable.subscribe()
+        try:
+            assert [a.first_name for a in await asyncio.wait_for(anext(iterator), 10)] == ["Ada", "Bea", "Di"]
+        finally:
+            await iterator.aclose()
+    finally:
+        await configured.close()
         await drop_tombstones(mongodb)
 
 
@@ -313,6 +348,30 @@ async def test_a_branch_of_a_rehearsal_reads_the_branch_then_the_rehearsal_live(
         assert await branch.find_by_id(seeded["bo"].id) is None
         assert (await branch.find_by_id(seeded["gil"].id)).first_name == "Gil"  # type: ignore[union-attr]
     finally:
+        await drop_branch_tombstones(mongodb)
+
+
+@pytest.mark.mongodb
+async def test_a_layer_aware_tombstone_locator_finds_the_branch_tombstones(mongodb: MongoDB) -> None:
+    overlay = ReadModelOverlay.for_branch("run-1", "Staging")
+    locations: dict[ReadModelOverlayLayer, TombstoneLocation] = {}
+
+    def locate(tenant: str | None, layer: ReadModelOverlayLayer, extension: MongoDB) -> TombstoneLocation:
+        assert any(layer is expected for expected in overlay.layers)
+        return locations[layer]
+
+    configured = MongoDB(url=mongodb.url, database=mongodb.database, layer_tombstones=locate)
+    try:
+        _, suffix = await seed_branches(mongodb)
+        for layer in (
+            ReadModelOverlayLayer.for_branch(suffix, "Staging"),
+            ReadModelOverlayLayer.for_rehearsal("Staging"),
+        ):
+            locations[layer] = chronicle_tombstones(None, layer, mongodb)
+        branch: Collection[Author] = configured.collection(Author, overlay=overlay)
+        assert [a.first_name for a in await branch.find(sort="first_name")] == ["Ada 2", "Cy", "Dee", "Gil"]
+    finally:
+        await configured.close()
         await drop_branch_tombstones(mongodb)
 
 
