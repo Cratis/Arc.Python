@@ -139,7 +139,7 @@ jobs:
       chronicle:
         # Pinned by digest: a kernel with rehearsals, branches and the branch discard fix. Its MongoDB is published for
         # the read model overlays.
-        image: cratis/chronicle:19.243.0-development@sha256:8064dd57c061e59155884fad146f40bcc951c7e06ccca5ae9557abc9e187e973
+        image: cratis/chronicle:19.273.0-development@sha256:83d7432605656a00541c98e9777107e2e88a8902ef97580f3ecc84df303aeeb1
         ports:
           - 35000:35000
           - 27017:27017

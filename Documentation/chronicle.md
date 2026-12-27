@@ -17,11 +17,12 @@ pip install "cratis-arc @ git+https://github.com/Cratis/Arc.Python#subdirectory=
 pip install "cratis-arc-chronicle @ git+https://github.com/Cratis/Arc.Python#subdirectory=Source/arc_chronicle"
 ```
 
-`cratis-arc-chronicle` depends on `cratis-chronicle` from GitHub, pinned to a commit of
-[Cratis/Chronicle.Python#69](https://github.com/Cratis/Chronicle.Python/pull/69) until that pull request merges. The
-client depends on `cratis-chronicle-contracts`, which it installs from the Chronicle repository; the gRPC modules of
-that package are generated from Chronicle's `.proto` files (see `Source/Clients/Python/README.md` in
-[Cratis/Chronicle](https://github.com/Cratis/Chronicle)).
+`cratis-arc-chronicle` depends on `cratis-chronicle` from GitHub, pinned to
+[version 1.1.0](https://github.com/Cratis/Chronicle.Python/releases/tag/v1.1.0). The client checks that the kernel is
+compatible when it connects, and raises `IncompatibleServerError` when it is not; this version is tested against
+Chronicle 19.273.0. The client depends on `cratis-chronicle-contracts`, which it installs from the Chronicle
+repository; the gRPC modules of that package are generated from Chronicle's `.proto` files (see
+`Source/Clients/Python/README.md` in [Cratis/Chronicle](https://github.com/Cratis/Chronicle)).
 
 ## Connect
 
