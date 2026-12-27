@@ -44,6 +44,7 @@ __all__ = [
     "DEFAULT_NAMESPACE",
     "LAST_HANDLED_EVENT_SEQUENCE_NUMBER_FIELD",
     "LAYER_FIELD",
+    "LayerTombstoneLocator",
     "SEPARATOR",
     "TOMBSTONES_COLLECTION",
     "ReadModelOverlay",
@@ -75,9 +76,12 @@ class TombstoneLocation:
     collection: str = TOMBSTONES_COLLECTION
 
 
-TombstoneLocator = Callable[[str | None, ReadModelOverlayLayer, "MongoDB"], TombstoneLocation | None]
-"""``(tenant, layer, mongodb) -> location``: where the tombstones of an overlay layer are for ``tenant`` (``None`` for
-the default tenant), or ``None`` when nothing is hidden."""
+TombstoneLocator = Callable[[str | None, str, "MongoDB"], TombstoneLocation | None]
+"""``(tenant, suffix, mongodb) -> location``: where the tombstones of a layer with that suffix are for ``tenant``
+(``None`` for the default tenant), or ``None`` when nothing is hidden."""
+
+LayerTombstoneLocator = Callable[[str | None, ReadModelOverlayLayer, "MongoDB"], TombstoneLocation | None]
+"""``(tenant, layer, mongodb) -> location``: like :data:`TombstoneLocator`, but receives the overlay layer itself."""
 
 
 def chronicle_tombstones(tenant: str | None, layer: ReadModelOverlayLayer | str, mongodb: MongoDB) -> TombstoneLocation:
